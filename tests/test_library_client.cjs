@@ -146,8 +146,13 @@ async function main() {
     ];
     state.activeLibraryId = 'lib-b';
     const tabs = library.internals.tabsMarkup();
-    assert.match(tabs, /data-lib-library="lib-a">正片<span>3<\/span>/);
-    assert.match(tabs, /aria-selected="true" data-lib-library="lib-b"/);
+    // 卡片式标签：名字 + 类型 + 文件夹数 + 影片数，可拖动排序
+    assert.match(tabs, /class="lib-libcard lib-libcard-all"/);
+    assert.match(tabs, /class="lib-libcard" type="button" role="tab" draggable="false" title="拖动可调整顺序" aria-selected="false" data-lib-library="lib-a"/);
+    assert.match(tabs, /lib-libcard-name">正片</);
+    assert.match(tabs, /lib-libcard-kind">电影</);
+    assert.match(tabs, /lib-libcard-count">3</);
+    assert.match(tabs, /aria-selected="true"[^>]*data-lib-library="lib-b"/);
     assert.match(tabs, /id="library-create-tab"/);
     // 文件夹条：显示路径名、数量、可移除按钮
     const folders = library.internals.foldersMarkup();
@@ -575,8 +580,7 @@ async function main() {
     assert.match(cards, /class="lc-cover lc-tpl-/);
     assert.match(cards, /按女优浏览/);
     assert.doesNotMatch(cards, /data-lib-group-card="__all__"/, '分类卡片里不出现“全部影片”');
-    assert.match(element('library-tabs').innerHTML, /data-lib-library="__all__">全部影片<\/span>|<span>/, '顶部标签含全部影片');
-    assert.match(element('library-tabs').innerHTML, /data-lib-library="__all__">全部影片<span>/);
+    assert.match(element('library-tabs').innerHTML, /lib-libcard-name">全部影片</, '顶部标签含全部影片');
     assert.equal(element('library-groups').classList.includes('lib-groups--cards'), true, '卡片模式容器切换为块级');
     assert.equal(element('library-groups').hidden, false);
     assert.equal(element('library-grid').hidden, true, '卡片模式下不显示影片墙');
@@ -649,7 +653,7 @@ async function main() {
     await library.load();
     const state = library.internals.state;
     assert.equal(state.activeLibraryId, 'lib-a', '默认选第一个库');
-    assert.match(element('library-tabs').innerHTML, /data-lib-library="__all__">全部影片<span>8<\/span>/);
+    assert.match(element('library-tabs').innerHTML, /lib-libcard-count">8</);
 
     listeners.click({ target: { closest: (selector) => (selector === '[data-lib-library]' ? { dataset: { libLibrary: '__all__' } } : null) }, preventDefault() {} });
     await new Promise((resolve) => setTimeout(resolve, 30));

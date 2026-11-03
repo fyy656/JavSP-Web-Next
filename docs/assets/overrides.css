@@ -808,6 +808,28 @@ html[data-privacy-mode="1"] .overview-cover:hover .library-artwork img,html[data
 .lib-tab.active span { background: var(--accent-soft); color: var(--accent-ink); }
 .lib-tab-add { color: var(--text-muted); font-weight: 500; }
 .lib-tab-add:hover { color: var(--accent-ink); }
+/* 媒体库栏：横向滚动的卡片条，整张卡片是拖拽把手；当前库用高亮底 + 左侧色条突出 */
+.lib-bar { position: relative; margin: 0 0 14px; padding: 10px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); box-shadow: 0 1px 3px var(--shadow-sm); }
+.lib-bar .lib-tabs { flex-wrap: nowrap; align-items: stretch; gap: 10px; margin: 0; padding: 0 0 2px; border: 0; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x proximity; scrollbar-width: thin; }
+.lib-libcard { position: relative; flex: 0 0 auto; display: flex; flex-direction: column; justify-content: center; gap: 3px; min-width: 168px; max-width: 230px; padding: 10px 14px 10px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text-secondary); text-align: left; cursor: grab; touch-action: pan-y; scroll-snap-align: start; transition: transform .16s ease, box-shadow .16s ease, border-color .16s ease, background .16s ease, color .16s ease; }
+.lib-libcard::before { content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px; border-radius: 3px; background: transparent; transition: background .16s ease; }
+.lib-libcard:hover { transform: translateY(-2px); border-color: var(--accent-border); color: var(--text-body); }
+.lib-libcard:active { cursor: grabbing; }
+.lib-libcard.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); box-shadow: 0 8px 20px -12px var(--accent); transform: translateY(-2px); }
+.lib-libcard.active::before { background: var(--accent); }
+.lib-libcard-name { display: block; font-size: 15px; font-weight: 700; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-libcard-meta { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 500; color: var(--text-muted); white-space: nowrap; }
+.lib-libcard.active .lib-libcard-meta { color: var(--accent-ink); }
+.lib-libcard-kind { padding: 0 6px; border-radius: 999px; background: var(--surface-muted); color: var(--text-muted); font-size: 10.5px; font-weight: 600; }
+.lib-libcard.active .lib-libcard-kind { background: var(--surface); color: var(--accent-ink); }
+.lib-libcard-count { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 700; }
+.lib-libcard-add { min-width: 0; align-items: center; justify-content: center; padding: 10px 16px; border-style: dashed; background: transparent; color: var(--text-muted); font-size: 13px; font-weight: 600; cursor: pointer; }
+.lib-libcard-add::before { display: none; }
+.lib-libcard-add:hover { border-color: var(--accent-border); background: var(--surface-hover); color: var(--accent-ink); }
+.lib-libcard[hidden] { display: none; }
+.lib-tab--dragging { opacity: .3; }
+.lib-tab-ghost { position: fixed; z-index: 70; margin: 0; pointer-events: none; opacity: .96; box-shadow: 0 10px 28px var(--shadow-popover); transform: rotate(-1.5deg); }
+body.lib-tab-dragging { cursor: grabbing; user-select: none; }
 .lib-empty-state { display: grid; gap: 12px; place-items: center; padding: 56px 16px; border: 1px dashed var(--border-strong); border-radius: 14px; background: var(--surface-subtle); text-align: center; }
 .lib-empty-state[hidden], #library-body[hidden], .lib-folders[hidden] { display: none; }
 .lib-folders { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-subtle); }

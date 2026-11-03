@@ -159,23 +159,187 @@
     return state.libraries.reduce((sum, library) => sum + (library.film_count || 0), 0);
   }
 
+  function libraryKindLabel(kind) {
+    return kind === 'series' ? '剧集' : '电影';
+  }
+
+  /** 顶部媒体库栏：横向滚动的卡片，当前库用高亮底 + 左侧色条突出；整张卡片是拖拽把手。 */
   function tabsMarkup() {
-    const tabs = [];
+    const cards = [];
     if (state.libraries.length) {
       const active = libraryIsAll();
-      tabs.push(`<button class="lib-tab${active ? ' active' : ''}" type="button" role="tab" aria-selected="${active}" `
-        + `data-lib-library="${ALL_LIBRARY}">全部影片<span>${allLibraryCount()}</span></button>`);
+      cards.push(`<button class="lib-libcard lib-libcard-all${active ? ' active' : ''}" type="button" role="tab" `
+        + `aria-selected="${active}" data-lib-library="${ALL_LIBRARY}">`
+        + '<span class="lib-libcard-name">全部影片</span>'
+        + '<span class="lib-libcard-meta"><span class="lib-libcard-kind">汇总</span>'
+        + `<span class="lib-libcard-count">${allLibraryCount()}</span></span>`
+        + '</button>');
     }
-    state.libraries.map((library) => {
+    state.libraries.forEach((library) => {
       const active = library.id === state.activeLibraryId;
-      tabs.push(`<button class="lib-tab${active ? ' active' : ''}" type="button" role="tab" aria-selected="${active}" `
-        + `data-lib-library="${escape(library.id)}">${escape(library.name)}<span>${library.film_count || 0}</span></button>`);
+      const folders = (library.folders || []).length;
+      cards.push(`<button class="lib-libcard${active ? ' active' : ''}" type="button" role="tab" draggable="false" `
+        + `title="拖动可调整顺序" aria-selected="${active}" data-lib-library="${escape(library.id)}">`
+        + `<span class="lib-libcard-name">${escape(library.name)}</span>`
+        + `<span class="lib-libcard-meta"><span class="lib-libcard-kind">${libraryKindLabel(library.kind)}</span>`
+        + `<span>${folders} 个文件夹</span>`
+        + `<span class="lib-libcard-count">${library.film_count || 0}</span></span>`
+        + '</button>');
     });
     if (isAdmin()) {
-      tabs.push('<button class="lib-tab lib-tab-add" type="button" id="library-create-tab">＋ 新建媒体库</button>');
+      cards.push('<button class="lib-libcard lib-libcard-add" type="button" id="library-create-tab">＋ 新建媒体库</button>');
     }
-    return tabs.join('');
+    return cards.join('');
   }
+
+  /** 选中的卡片滚进可视区：库多的时候也能一眼看到当前在哪个库。 */
+  function ensureActiveCardVisible() {
+    const container = el('library-tabs');
+    const card = container && container.querySelector ? container.querySelector('.lib-libcard.active') : null;
+    if (!container || !card || typeof container.scrollTo !== 'function') return;
+    const cardBox = card.getBoundingClientRect();
+    const containerBox = container.getBoundingClientRect();
+    if (cardBox.left >= containerBox.left && cardBox.right <= containerBox.right) return;
+    container.scrollTo({
+      left: card.offsetLeft - (container.clientWidth - card.offsetWidth) / 2,
+      behavior: 'smooth',
+    });
+  }
+
+  // ---------------------------------------------------------- 拖动排序
+  const TAB_DRAG_THRESHOLD = 6;
+  /** 拖动到卡片条左右边缘时自动滚动，库很多时不用先手动滚 */
+  const TAB_EDGE_SCROLL = 48;
+  let tabDrag = null;
+  let suppressTabClick = false;
+
+  /** 拖完之后把 state.libraries 调成新顺序并写回服务端 */
+  async function commitTabOrder(draggedId, beforeId) {
+    const ids = state.libraries.map((library) => library.id).filter((id) => id !== draggedId);
+    const index = beforeId ? ids.indexOf(beforeId) : -1;
+    ids.splice(index >= 0 ? index : ids.length, 0, draggedId);
+    const moved = state.libraries.find((library) => library.id === draggedId);
+    if (!moved) return;
+    // 拖回原位就别白跑一次请求
+    if (ids.every((id, position) => state.libraries[position] && state.libraries[position].id === id)) {
+      render();
+      return;
+    }
+    state.libraries = ids
+      .map((id) => (id === draggedId ? moved : state.libraries.find((library) => library.id === id)))
+      .filter(Boolean);
+    render();
+    try {
+      const payload = await api('/api/library/libraries/order', {
+        method: 'PUT',
+        body: JSON.stringify({ ids }),
+      });
+      if (payload && Array.isArray(payload.libraries)) state.libraries = payload.libraries;
+      render();
+    } catch (error) {
+      showToast(error.message || '保存媒体库顺序失败', 'danger');
+      refresh().catch(() => {});
+    }
+  }
+
+  /** 拖到某张卡片上时，返回它后面那个库的 id（决定插到哪里） */
+  function tabDropTarget(button, x) {
+    const container = button.parentNode;
+    if (!container) return { beforeId: '' };
+    const siblings = Array.from(container.querySelectorAll('[data-lib-library]'))
+      .filter((node) => node !== button && node.dataset.libLibrary !== ALL_LIBRARY && !node.hidden);
+    for (const node of siblings) {
+      const rect = node.getBoundingClientRect();
+      if (x < rect.left + rect.width / 2) return { beforeId: node.dataset.libLibrary, node };
+    }
+    return { beforeId: '' };
+  }
+
+  function startTabDrag(event) {
+    const button = tabDrag.button;
+    const rect = button.getBoundingClientRect();
+    const ghost = button.cloneNode(true);
+    ghost.classList.add('lib-tab-ghost');
+    ghost.style.width = `${rect.width}px`;
+    ghost.style.left = `${rect.left}px`;
+    ghost.style.top = `${rect.top}px`;
+    document.body.appendChild(ghost);
+    button.classList.add('lib-tab--dragging');
+    document.body.classList.add('lib-tab-dragging');
+    tabDrag.started = true;
+    tabDrag.ghost = ghost;
+    tabDrag.offsetX = event.clientX - rect.left;
+    tabDrag.offsetY = event.clientY - rect.top;
+  }
+
+  function moveTabDrag(event) {
+    const { ghost, button } = tabDrag;
+    ghost.style.left = `${event.clientX - tabDrag.offsetX}px`;
+    ghost.style.top = `${event.clientY - tabDrag.offsetY}px`;
+    // 拖到卡片条两端时自动滚动，库多也不用先滚再拖
+    const strip = button.closest('.lib-tabs');
+    if (strip && typeof strip.scrollBy === 'function') {
+      const box = strip.getBoundingClientRect();
+      if (event.clientX < box.left + TAB_EDGE_SCROLL) strip.scrollBy(-16, 0);
+      else if (event.clientX > box.right - TAB_EDGE_SCROLL) strip.scrollBy(16, 0);
+    }
+    const target = tabDropTarget(button, event.clientX);
+    const parent = button.parentNode;
+    if (!parent) return;
+    if (target.node) parent.insertBefore(button, target.node);
+    else {
+      const addButton = parent.querySelector('#library-create-tab');
+      if (addButton) parent.insertBefore(button, addButton);
+      else parent.appendChild(button);
+    }
+  }
+
+  function endTabDrag() {
+    if (!tabDrag) return;
+    const { started, ghost, button } = tabDrag;
+    if (ghost && ghost.parentNode) ghost.parentNode.removeChild(ghost);
+    button.classList.remove('lib-tab--dragging');
+    document.body.classList.remove('lib-tab-dragging');
+    tabDrag = null;
+    if (!started) return;
+    suppressTabClick = true;
+    window.setTimeout(() => { suppressTabClick = false; }, 0);
+    // 用「拖到谁前面」来决定新顺序，避免直接读被重排过的 DOM
+    const nextNode = button.nextElementSibling;
+    const beforeId = nextNode && nextNode.dataset ? (nextNode.dataset.libLibrary || '') : '';
+    commitTabOrder(button.dataset.libLibrary, beforeId === ALL_LIBRARY ? '' : beforeId);
+  }
+
+  document.addEventListener('pointerdown', (event) => {
+    const button = event.target.closest && event.target.closest('#library-tabs [data-lib-library]');
+    if (!button || button.dataset.libLibrary === ALL_LIBRARY) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    tabDrag = {
+      button, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
+      started: false, ghost: null, offsetX: 0, offsetY: 0,
+    };
+  });
+
+  document.addEventListener('pointermove', (event) => {
+    if (!tabDrag || event.pointerId !== tabDrag.pointerId) return;
+    if (!tabDrag.started) {
+      const dx = Math.abs(event.clientX - tabDrag.startX);
+      const dy = Math.abs(event.clientY - tabDrag.startY);
+      if (dx < TAB_DRAG_THRESHOLD && dy < TAB_DRAG_THRESHOLD) return;
+      startTabDrag(event);
+    }
+    event.preventDefault();
+    moveTabDrag(event);
+  });
+
+  document.addEventListener('pointerup', (event) => {
+    if (!tabDrag || event.pointerId !== tabDrag.pointerId) return;
+    endTabDrag();
+  });
+
+  document.addEventListener('pointercancel', () => {
+    if (tabDrag) endTabDrag();
+  });
 
   function foldersMarkup() {
     if (libraryIsAll()) {
@@ -604,6 +768,7 @@
     const settings = el('library-settings');
     if (settings) settings.hidden = !isAdmin() || !hasLibraries || libraryIsAll();
     renderPolling();
+    ensureActiveCardVisible();
   }
 
   // ------------------------------------------------------------------ 数据
@@ -1974,6 +2139,11 @@
 
   // ------------------------------------------------------------------ 事件
   document.addEventListener('click', (event) => {
+    // 刚拖完标签会紧跟一次 click，别把它当成“切换媒体库”
+    if (suppressTabClick && event.target.closest && event.target.closest('[data-lib-library]')) {
+      event.preventDefault();
+      return;
+    }
     const tab = event.target.closest('[data-lib-library]');
     if (tab) {
       event.preventDefault();
@@ -2258,6 +2428,11 @@
     state.offset = 0;
     refresh();
   });
+
+  // 卡片条是横向滚动的：选中别的库后把它滚进可视区
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('resize', () => window.requestAnimationFrame(() => ensureActiveCardVisible()));
+  }
 
   window.JavspLibrary = {
     load,

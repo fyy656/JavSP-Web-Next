@@ -159,101 +159,57 @@
     return state.libraries.reduce((sum, library) => sum + (library.film_count || 0), 0);
   }
 
+  function libraryKindLabel(kind) {
+    return kind === 'series' ? '剧集' : '电影';
+  }
+
+  /** 顶部媒体库栏：横向滚动的卡片，当前库用高亮底 + 左侧色条突出；整张卡片是拖拽把手。 */
   function tabsMarkup() {
-    const tabs = [];
+    const cards = [];
     if (state.libraries.length) {
       const active = libraryIsAll();
-      tabs.push(`<button class="lib-tab lib-tab-all${active ? ' active' : ''}" type="button" role="tab" aria-selected="${active}" `
-        + `data-lib-library="${ALL_LIBRARY}">全部影片<span>${allLibraryCount()}</span></button>`);
+      cards.push(`<button class="lib-libcard lib-libcard-all${active ? ' active' : ''}" type="button" role="tab" `
+        + `aria-selected="${active}" data-lib-library="${ALL_LIBRARY}">`
+        + '<span class="lib-libcard-name">全部影片</span>'
+        + '<span class="lib-libcard-meta"><span class="lib-libcard-kind">汇总</span>'
+        + `<span class="lib-libcard-count">${allLibraryCount()}</span></span>`
+        + '</button>');
     }
     state.libraries.forEach((library) => {
       const active = library.id === state.activeLibraryId;
-      // 库标签可拖动排序：整块标签就是拖拽把手
-      tabs.push(`<button class="lib-tab lib-tab-drag${active ? ' active' : ''}" type="button" role="tab" draggable="false" `
+      const folders = (library.folders || []).length;
+      cards.push(`<button class="lib-libcard${active ? ' active' : ''}" type="button" role="tab" draggable="false" `
         + `title="拖动可调整顺序" aria-selected="${active}" data-lib-library="${escape(library.id)}">`
-        + `${escape(library.name)}<span>${library.film_count || 0}</span></button>`);
+        + `<span class="lib-libcard-name">${escape(library.name)}</span>`
+        + `<span class="lib-libcard-meta"><span class="lib-libcard-kind">${libraryKindLabel(library.kind)}</span>`
+        + `<span>${folders} 个文件夹</span>`
+        + `<span class="lib-libcard-count">${library.film_count || 0}</span></span>`
+        + '</button>');
     });
     if (isAdmin()) {
-      tabs.push('<button class="lib-tab lib-tab-add" type="button" id="library-create-tab">＋ 新建媒体库</button>');
+      cards.push('<button class="lib-libcard lib-libcard-add" type="button" id="library-create-tab">＋ 新建媒体库</button>');
     }
-    return tabs.join('');
+    return cards.join('');
   }
 
-  /** 堆叠面板：列出全部媒体库（放不下的那些主要靠它访问） */
-  function morePanelMarkup() {
-    return state.libraries.map((library) => {
-      const active = library.id === state.activeLibraryId;
-      return `<button class="lib-more-item${active ? ' active' : ''}" type="button" role="menuitem" draggable="false" `
-        + `data-lib-library="${escape(library.id)}" title="${escape(library.name)}（拖动可调整顺序）">`
-        + `<span class="lib-more-name">${escape(library.name)}</span>`
-        + `<span class="lib-more-badge">${library.film_count || 0}</span></button>`;
-    }).join('');
-  }
-
-  /** 标签栏放不下时，把靠后的媒体库收进右侧堆叠区；「全部影片」和「新建」始终保留 */
-  let lastBarWidth = -1;
-  let lastTabCount = -1;
-  function layoutTabs(force = false) {
-    const tabs = el('library-tabs');
-    const more = el('library-more');
-    if (!tabs || !more) return;
-    const items = Array.from(tabs.querySelectorAll('[data-lib-library]'));
-    const available = tabs.clientWidth;
-    if (!available) return;
-    if (!force && available === lastBarWidth && items.length === lastTabCount) return;
-    lastBarWidth = available;
-    lastTabCount = items.length;
-    items.forEach((item) => { item.hidden = false; });
-    more.hidden = true;
-    const gap = 6;
-    const addButton = tabs.querySelector('#library-create-tab');
-    const addWidth = addButton ? addButton.offsetWidth + gap : 0;
-    const moreWidth = 62 + gap;
-    let used = 0;
-    let hiddenCount = 0;
-    items.forEach((item, index) => {
-      const width = item.offsetWidth + gap;
-      const remaining = items.length - index - 1;
-      const reserve = addWidth + (remaining > 0 ? moreWidth : 0);
-      if (item.dataset.libLibrary === ALL_LIBRARY || used + width + reserve <= available) {
-        used += width;
-      } else {
-        item.hidden = true;
-        hiddenCount += 1;
-      }
+  /** 选中的卡片滚进可视区：库多的时候也能一眼看到当前在哪个库。 */
+  function ensureActiveCardVisible() {
+    const container = el('library-tabs');
+    const card = container && container.querySelector ? container.querySelector('.lib-libcard.active') : null;
+    if (!container || !card || typeof container.scrollTo !== 'function') return;
+    const cardBox = card.getBoundingClientRect();
+    const containerBox = container.getBoundingClientRect();
+    if (cardBox.left >= containerBox.left && cardBox.right <= containerBox.right) return;
+    container.scrollTo({
+      left: card.offsetLeft - (container.clientWidth - card.offsetWidth) / 2,
+      behavior: 'smooth',
     });
-    more.hidden = hiddenCount === 0;
-    const counter = more.querySelector('.lib-more-count');
-    if (counter) counter.textContent = `+${hiddenCount}`;
-    if (!hiddenCount) closeMorePanel();
-  }
-
-  function setMoreExpanded(value) {
-    const more = el('library-more');
-    // 测试环境的假节点没有 setAttribute，这里保持宽容
-    if (more && typeof more.setAttribute === 'function') more.setAttribute('aria-expanded', value ? 'true' : 'false');
-  }
-
-  function closeMorePanel() {
-    const panel = el('library-more-panel');
-    if (panel) panel.hidden = true;
-    setMoreExpanded(false);
-  }
-
-  function toggleMorePanel() {
-    const panel = el('library-more-panel');
-    if (!panel) return;
-    if (!panel.hidden) {
-      closeMorePanel();
-      return;
-    }
-    panel.innerHTML = morePanelMarkup();
-    panel.hidden = false;
-    setMoreExpanded(true);
   }
 
   // ---------------------------------------------------------- 拖动排序
   const TAB_DRAG_THRESHOLD = 6;
+  /** 拖动到卡片条左右边缘时自动滚动，库很多时不用先手动滚 */
+  const TAB_EDGE_SCROLL = 48;
   let tabDrag = null;
   let suppressTabClick = false;
 
@@ -273,8 +229,6 @@
       .map((id) => (id === draggedId ? moved : state.libraries.find((library) => library.id === id)))
       .filter(Boolean);
     render();
-    const panel = el('library-more-panel');
-    if (panel && !panel.hidden) panel.innerHTML = morePanelMarkup();
     try {
       const payload = await api('/api/library/libraries/order', {
         method: 'PUT',
@@ -282,23 +236,21 @@
       });
       if (payload && Array.isArray(payload.libraries)) state.libraries = payload.libraries;
       render();
-      if (panel && !panel.hidden) panel.innerHTML = morePanelMarkup();
     } catch (error) {
       showToast(error.message || '保存媒体库顺序失败', 'danger');
       refresh().catch(() => {});
     }
   }
 
-  /** 拖到某个标签上时，返回它后面那个库的 id（决定插到哪里） */
-  function tabDropTarget(button, x, y, vertical) {
+  /** 拖到某张卡片上时，返回它后面那个库的 id（决定插到哪里） */
+  function tabDropTarget(button, x) {
     const container = button.parentNode;
     if (!container) return { beforeId: '' };
     const siblings = Array.from(container.querySelectorAll('[data-lib-library]'))
       .filter((node) => node !== button && node.dataset.libLibrary !== ALL_LIBRARY && !node.hidden);
     for (const node of siblings) {
       const rect = node.getBoundingClientRect();
-      const before = vertical ? y < rect.top + rect.height / 2 : x < rect.left + rect.width / 2;
-      if (before) return { beforeId: node.dataset.libLibrary, node };
+      if (x < rect.left + rect.width / 2) return { beforeId: node.dataset.libLibrary, node };
     }
     return { beforeId: '' };
   }
@@ -318,14 +270,20 @@
     tabDrag.ghost = ghost;
     tabDrag.offsetX = event.clientX - rect.left;
     tabDrag.offsetY = event.clientY - rect.top;
-    tabDrag.vertical = Boolean(button.closest('.lib-more-panel'));
   }
 
   function moveTabDrag(event) {
     const { ghost, button } = tabDrag;
     ghost.style.left = `${event.clientX - tabDrag.offsetX}px`;
     ghost.style.top = `${event.clientY - tabDrag.offsetY}px`;
-    const target = tabDropTarget(button, event.clientX, event.clientY, tabDrag.vertical);
+    // 拖到卡片条两端时自动滚动，库多也不用先滚再拖
+    const strip = button.closest('.lib-tabs');
+    if (strip && typeof strip.scrollBy === 'function') {
+      const box = strip.getBoundingClientRect();
+      if (event.clientX < box.left + TAB_EDGE_SCROLL) strip.scrollBy(-16, 0);
+      else if (event.clientX > box.right - TAB_EDGE_SCROLL) strip.scrollBy(16, 0);
+    }
+    const target = tabDropTarget(button, event.clientX);
     const parent = button.parentNode;
     if (!parent) return;
     if (target.node) parent.insertBefore(button, target.node);
@@ -353,12 +311,12 @@
   }
 
   document.addEventListener('pointerdown', (event) => {
-    const button = event.target.closest && event.target.closest('#library-tabs [data-lib-library], #library-more-panel [data-lib-library]');
+    const button = event.target.closest && event.target.closest('#library-tabs [data-lib-library]');
     if (!button || button.dataset.libLibrary === ALL_LIBRARY) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     tabDrag = {
       button, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
-      started: false, ghost: null, offsetX: 0, offsetY: 0, vertical: false,
+      started: false, ghost: null, offsetX: 0, offsetY: 0,
     };
   });
 
@@ -736,10 +694,7 @@
 
   function render() {
     const tabs = el('library-tabs');
-    if (tabs) {
-      tabs.innerHTML = tabsMarkup();
-      layoutTabs(true);
-    }
+    if (tabs) tabs.innerHTML = tabsMarkup();
     const empty = el('library-empty');
     const body = el('library-body');
     const hasLibraries = state.libraries.length > 0;
@@ -813,6 +768,7 @@
     const settings = el('library-settings');
     if (settings) settings.hidden = !isAdmin() || !hasLibraries || libraryIsAll();
     renderPolling();
+    ensureActiveCardVisible();
   }
 
   // ------------------------------------------------------------------ 数据
@@ -2188,17 +2144,9 @@
       event.preventDefault();
       return;
     }
-    if (event.target.closest('#library-more')) {
-      event.preventDefault();
-      toggleMorePanel();
-      return;
-    }
-    const panel = el('library-more-panel');
-    if (panel && !panel.hidden && !event.target.closest('#library-more-panel')) closeMorePanel();
     const tab = event.target.closest('[data-lib-library]');
     if (tab) {
       event.preventDefault();
-      closeMorePanel();
       selectLibrary(tab.dataset.libLibrary);
       return;
     }
@@ -2481,19 +2429,10 @@
     refresh();
   });
 
-  // 窗口尺寸变化 / 媒体库面板重新显示时，重算哪些标签放得下
-  let barObserver = null;
-  function watchBarWidth() {
-    if (barObserver || typeof ResizeObserver === 'undefined') return;
-    const bar = el('library-bar');
-    if (!bar) return;
-    barObserver = new ResizeObserver(() => layoutTabs());
-    barObserver.observe(bar);
-  }
+  // 卡片条是横向滚动的：选中别的库后把它滚进可视区
   if (typeof window.addEventListener === 'function') {
-    window.addEventListener('resize', () => window.requestAnimationFrame(() => layoutTabs()));
+    window.addEventListener('resize', () => window.requestAnimationFrame(() => ensureActiveCardVisible()));
   }
-  watchBarWidth();
 
   window.JavspLibrary = {
     load,

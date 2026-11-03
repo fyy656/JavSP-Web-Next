@@ -22,10 +22,11 @@ html[data-mobile-app="1"] .lib-tabs {
 }
 html[data-mobile-app="1"] .lib-tabs::-webkit-scrollbar { display: none; }
 html[data-mobile-app="1"] .lib-tab { flex: 0 0 auto; }
-/* 媒体库栏统一走「放不下就收进右侧堆叠区」，窄屏不横向滚动 */
-html[data-mobile-app="1"] .lib-bar { padding: 6px; margin-bottom: 10px; }
-html[data-mobile-app="1"] .lib-bar .lib-tabs { overflow: hidden; }
-html[data-mobile-app="1"] .lib-bar .lib-tab { padding: 8px 12px; font-size: 13px; }
+/* 媒体库栏：窄屏也保持横向滚动，卡片缩一号 */
+html[data-mobile-app="1"] .lib-bar { padding: 8px; margin-bottom: 10px; }
+html[data-mobile-app="1"] .lib-bar .lib-tabs { overflow-x: auto; }
+html[data-mobile-app="1"] .lib-libcard { min-width: 140px; padding: 8px 12px 8px 14px; }
+html[data-mobile-app="1"] .lib-libcard-name { font-size: 14px; }
 
 /* 工具条：保留搜索、分类、批量刮削与扫描；隐藏排序、隐私、库设置等 */
 html[data-mobile-app="1"] .lib-toolbar { margin-bottom: 10px; gap: 8px; }
