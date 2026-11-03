@@ -309,8 +309,8 @@ def find_poster(folder: Path, stem: str = "") -> str:
 
 
 def find_thumb(video: Path) -> str:
-    """分集剧照：<视频名>-thumb.jpg 优先，其次同名图片。"""
-    for suffix in ("-thumb", "-fanart"):
+    """分集剧照：<视频名>-thumb.jpg 优先，其次 -poster / -fanart / 同名图片。"""
+    for suffix in ("-thumb", "-poster", "-fanart"):
         for extension in IMAGE_EXTENSIONS:
             candidate = video.with_name(f"{video.stem}{suffix}{extension}")
             if candidate.is_file():

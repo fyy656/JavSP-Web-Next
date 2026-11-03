@@ -518,6 +518,44 @@ class SeriesScanTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 library_store.start_scrape(film_id)
 
+    def test_find_thumb_naming_variants(self):
+        video = self.media / '剧A' / '剧A.S01E01.mkv'
+        video.parent.mkdir(parents=True, exist_ok=True)
+        suffixes = ('-thumb', '-poster', '-fanart')
+        for suffix in suffixes:
+            for stale in suffixes:
+                stale_path = video.with_name(f'{video.stem}{stale}.jpg')
+                if stale_path.exists():
+                    stale_path.unlink()
+            image = touch(video.with_name(f'{video.stem}{suffix}.jpg'))
+            self.assertEqual(Path(series_scan.find_thumb(video)), image, suffix)
+            image.unlink()
+        same_name = touch(video.with_name(f'{video.stem}.jpg'))
+        self.assertEqual(Path(series_scan.find_thumb(video)), same_name)
+
+    def test_episode_prefers_local_thumb_over_nfo_url(self):
+        """NFO <thumb> 是网络地址时，磁盘上的分集图片优先（用户反馈：有图却显示不出来）。"""
+        video = touch(self.media / '剧O' / 'O.S01E01.mkv')
+        thumb = touch(self.media / '剧O' / 'O.S01E01-thumb.jpg')
+        touch(self.media / '剧O' / 'O.S01E01.nfo',
+              b'<episodedetails><title>E1</title>'
+              b'<thumb>https://example.com/e1.jpg</thumb></episodedetails>')
+        library = self._scan()
+        series = self._series(library['id'])[0]
+        episode = library_store.list_films(library['id'], parent=series['id'])['items'][0]
+        self.assertEqual(episode['cover_path'], str(thumb))
+
+    def test_episode_url_thumb_used_when_no_local_image(self):
+        video = touch(self.media / '剧P' / 'P.S01E01.mkv')
+        touch(self.media / '剧P' / 'P.S01E01.nfo',
+              b'<episodedetails><title>E1</title>'
+              b'<thumb>https://example.com/p1.jpg</thumb></episodedetails>')
+        library = self._scan()
+        series = self._series(library['id'])[0]
+        episode = library_store.list_films(library['id'], parent=series['id'])['items'][0]
+        self.assertEqual(episode['cover_path'], 'https://example.com/p1.jpg')
+        self.assertEqual(video.exists(), True)
+
 
 class SeriesApiTests(SeriesScanTests):
     """走 HTTP 接口验证三级浏览：库 → 剧 → 季 → 集。"""
@@ -587,6 +625,24 @@ class SeriesApiTests(SeriesScanTests):
             f"/api/library/films?library_id={library['id']}&parent={series['id']}").json()
         self.assertEqual([(item['season'], item['episode']) for item in all_episodes['items']],
                          [(1, 1), (1, 2), (2, 1)], '分集按季集号排序')
+
+    def test_cover_endpoint_redirects_remote_thumb(self):
+        touch(self.media / '剧R' / 'R.S01E01.mkv')
+        touch(self.media / '剧R' / 'R.S01E01.nfo',
+              b'<episodedetails><title>E1</title>'
+              b'<thumb>https://example.com/r1.jpg</thumb></episodedetails>')
+        created = self.client.post('/api/library/libraries', json={
+            'name': '重定向库', 'kind': 'series',
+            'folders': [{'path': str(self.media), 'recursive': True}], 'scan': False,
+        }).json()
+        self.scan_library(created['library']['id'])
+        series = self.client.get(
+            f"/api/library/films?library_id={created['library']['id']}&kind=series").json()['items'][0]
+        episode = self.client.get(
+            f"/api/library/films?library_id={created['library']['id']}&parent={series['id']}").json()['items'][0]
+        cover = self.client.get(f"/api/library/films/{episode['id']}/cover", follow_redirects=False)
+        self.assertEqual(cover.status_code, 302, cover.text)
+        self.assertEqual(cover.headers['location'], 'https://example.com/r1.jpg')
 
     def test_episode_can_be_played(self):
         touch(self.media / '剧P' / 'S01' / 'P.S01E01.mp4', b'\x01' * 65536)

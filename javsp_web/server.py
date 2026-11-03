@@ -22,7 +22,7 @@ import requests
 import yaml
 from croniter import croniter
 from fastapi import Cookie, Depends, FastAPI, File, UploadFile, HTTPException, Query, Request, Response, WebSocket, status
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -3106,6 +3106,9 @@ def library_film_stream(film_id: str, request: Request, _: dict = Depends(curren
 def library_film_cover(film_id: str, request: Request, _: dict = Depends(current_user)) -> Response:
     film = _library_film_or_404(film_id, reconcile=False)
     cover = str(film.get("cover_path") or "")
+    # NFO 里的 <thumb> 可能直接是网络地址，重定向过去即可（Web 与安卓都跟随重定向）。
+    if cover.lower().startswith(("http://", "https://")):
+        return RedirectResponse(cover, status_code=302)
     if not cover or not Path(cover).is_file():
         raise HTTPException(status_code=404, detail="封面不存在")
     try:

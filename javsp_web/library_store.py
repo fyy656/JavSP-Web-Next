@@ -787,7 +787,13 @@ def _episode_record(root: dict, series_record: dict, entry: dict) -> dict:
     meta = entry.get('meta') or {}
     nfo = entry.get('nfo')
     title = str(meta.get('title') or '') or video.stem
-    thumb = str(meta.get('thumb_path') or '') or series_scan.find_thumb(video)
+    # NFO 里的 <thumb> 可能是网络 URL；磁盘上按约定命名的本地图片优先，URL 兜底。
+    nfo_thumb = str(meta.get('thumb_path') or '')
+    local_thumb = series_scan.find_thumb(video)
+    if nfo_thumb and not nfo_thumb.lower().startswith(('http://', 'https://')):
+        thumb = nfo_thumb
+    else:
+        thumb = local_thumb or nfo_thumb
     size = 0
     mtime = 0.0
     try:
