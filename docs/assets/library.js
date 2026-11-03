@@ -1464,12 +1464,28 @@
     if (!keepDialog) setTimeout(refreshSeriesProgress, 400);
   }
 
+  /** 初始音量 20%：ArtPlayer 会把音量存进 localStorage（artplayer_settings），
+   *  不清掉的话历史音量（比如之前调到 100%）会盖掉默认值。 */
+  function resetStoredVolume() {
+    try {
+      const raw = window.localStorage.getItem('artplayer_settings');
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (!saved || typeof saved !== 'object' || !('volume' in saved)) return;
+      delete saved.volume;
+      window.localStorage.setItem('artplayer_settings', JSON.stringify(saved));
+    } catch (_) {
+      /* 隐私模式或存储不可用时忽略，音量仍由 volume 选项决定 */
+    }
+  }
+
   function ensureArtPlayer() {
     const { box, video } = playbackElements();
     if (!box || typeof window.ArtPlayer !== 'function') return null;
     if (video) video.hidden = true;
     box.hidden = false;
     if (player) return player;
+    resetStoredVolume();
     try {
       player = new window.ArtPlayer({
         container: box,
@@ -1494,7 +1510,7 @@
         },
         airplay: true,
         theme: '#2f6fed',
-        volume: 0.85,
+        volume: 0.2,
         pip: true,
         fullscreen: true,
         fullscreenWeb: true,
