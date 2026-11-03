@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -37,6 +38,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -87,6 +89,8 @@ fun PlayerScreen(
     val view = LocalView.current
     var orientationMode by remember { mutableStateOf(OrientationMode.AUTO) }
     var videoIsPortrait by remember { mutableStateOf(false) }
+    /** 视频真实宽高比（宽/高），用于自己计算画面矩形；0 表示还没拿到。 */
+    var videoAspect by remember { mutableStateOf(0f) }
 
     // 播放期间不锁屏；进入播放器时隐藏系统栏（否则底部会留一条导航栏白边）
     DisposableEffect(Unit) {
@@ -152,6 +156,16 @@ fun PlayerScreen(
                 }
             }
 
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    val ratio = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                    if (ratio > 0f) {
+                        videoAspect = ratio
+                        videoIsPortrait = ratio < 1f
+                    }
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 val pb = currentPlayback
                 if (pb != null && pb.isLocal && pb.fallbackMode == "emby" && !fallbackUsed) {
@@ -193,9 +207,6 @@ fun PlayerScreen(
         exoPlayer.playWhenReady = true
     }
 
-    // 切换比例后立刻应用；只靠 AndroidView 的 update 回调有时不会触发，导致「回不去」
-    LaunchedEffect(aspectMode) { playerViewHolder[0]?.let { applyAspect(it, aspectMode) } }
-
     LaunchedEffect(speed) { runCatching { exoPlayer.setPlaybackSpeed(speed) } }
 
     DisposableEffect(Unit) {
@@ -207,7 +218,36 @@ fun PlayerScreen(
 
     BackHandler(enabled = true) { onExit() }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        // 画面矩形由 Compose 直接算：FIT / 强制比例 → 按比例缩小的矩形；FILL / ZOOM → 铺满容器。
+        // 之前只改 media3 的 resizeMode，铺满切回适应屏幕时内部不保证重新测量，表现就是「回不去」。
+        val targetAspect = when (aspectMode) {
+            AspectMode.FIT -> videoAspect
+            AspectMode.R16_9 -> 16f / 9f
+            AspectMode.R4_3 -> 4f / 3f
+            else -> 0f
+        }
+        val resizeMode = when {
+            aspectMode == AspectMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            targetAspect > 0f -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            aspectMode == AspectMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+        val density = LocalDensity.current
+        val containerWidth = constraints.maxWidth.toFloat()
+        val containerHeight = constraints.maxHeight.toFloat()
+        val viewModifier = if (targetAspect > 0f && containerWidth > 0f && containerHeight > 0f) {
+            var width = containerWidth
+            var height = containerWidth / targetAspect
+            if (height > containerHeight) {
+                height = containerHeight
+                width = containerHeight * targetAspect
+            }
+            with(density) { Modifier.size(width.toDp(), height.toDp()) }
+        } else {
+            Modifier.fillMaxSize()
+        }
+
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
@@ -225,10 +265,10 @@ fun PlayerScreen(
                     )
                 }.also { playerViewHolder[0] = it }
             },
-            modifier = Modifier.fillMaxSize(),
+            modifier = viewModifier.align(Alignment.Center),
             update = { view ->
                 playerViewHolder[0] = view
-                applyAspect(view, aspectMode)
+                if (view.resizeMode != resizeMode) view.resizeMode = resizeMode
             },
         )
 
@@ -358,16 +398,6 @@ fun PlayerScreen(
             )
         }
     }
-}
-
-/** 应用画面比例：拉伸/裁剪改 resizeMode，强制比例改内部 content frame。 */
-private fun applyAspect(view: PlayerView, mode: AspectMode) {
-    view.resizeMode = mode.resizeMode
-    runCatching {
-        view.findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame)
-            ?.setAspectRatio(mode.ratio)
-    }
-    view.requestLayout()
 }
 
 @Composable
