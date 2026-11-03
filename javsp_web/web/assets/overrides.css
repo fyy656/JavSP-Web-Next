@@ -808,6 +808,34 @@ html[data-privacy-mode="1"] .overview-cover:hover .library-artwork img,html[data
 .lib-tab.active span { background: var(--accent-soft); color: var(--accent-ink); }
 .lib-tab-add { color: var(--text-muted); font-weight: 500; }
 .lib-tab-add:hover { color: var(--accent-ink); }
+/* 媒体库栏：卡片化的标签条；标签可拖动排序，放不下的收进右侧堆叠区 */
+.lib-bar { position: relative; display: flex; align-items: center; gap: 6px; margin: 0 0 14px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); box-shadow: 0 1px 3px var(--shadow-sm); }
+.lib-bar .lib-tabs { flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; align-items: center; gap: 6px; margin: 0; padding: 0; border: 0; overflow: hidden; }
+.lib-bar .lib-tab { flex: 0 0 auto; padding: 9px 15px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--text-secondary); font-size: 13.5px; font-weight: 600; white-space: nowrap; cursor: grab; touch-action: pan-y; transition: background .15s ease, color .15s ease, box-shadow .15s ease; }
+.lib-bar .lib-tab:hover { background: var(--surface-hover); color: var(--text-body); }
+.lib-bar .lib-tab:active { cursor: grabbing; }
+.lib-bar .lib-tab.active { border-color: var(--accent); background: var(--accent); color: #fff /* theme: fixed */; box-shadow: 0 2px 10px var(--shadow-md); }
+.lib-bar .lib-tab.active span { background: rgba(255,255,255,.22) /* theme: fixed */; color: #fff /* theme: fixed */; }
+.lib-bar .lib-tab[hidden] { display: none; }
+.lib-bar .lib-tab-add { color: var(--text-muted); font-weight: 500; cursor: pointer; }
+.lib-bar .lib-tab-add:hover { background: var(--surface-hover); color: var(--accent-ink); }
+.lib-tab--dragging { opacity: .3; }
+.lib-tab-ghost { position: fixed; z-index: 70; margin: 0; pointer-events: none; opacity: .96; box-shadow: 0 10px 28px var(--shadow-popover); transform: rotate(-1.5deg); }
+body.lib-tab-dragging { cursor: grabbing; user-select: none; }
+.lib-more { display: inline-flex; align-items: center; gap: 7px; flex: 0 0 auto; padding: 8px 12px; border: 1px dashed var(--border-strong); border-radius: 999px; background: var(--surface-subtle); color: var(--text-secondary); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.lib-more:hover, .lib-more[aria-expanded="true"] { border-style: solid; border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent-ink); }
+.lib-more[hidden] { display: none; }
+.lib-more-stack { display: inline-flex; flex-direction: column; gap: 1.5px; }
+.lib-more-stack i { display: block; width: 13px; height: 2px; border-radius: 2px; background: currentColor; opacity: .6; }
+.lib-more-stack i:nth-child(2) { width: 10px; }
+.lib-more-stack i:nth-child(3) { width: 7px; }
+.lib-more-panel { position: absolute; z-index: 40; top: calc(100% + 6px); right: 8px; display: grid; gap: 2px; min-width: 220px; max-height: 60vh; overflow: auto; padding: 6px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: 0 14px 36px var(--shadow-popover); }
+.lib-more-panel[hidden] { display: none; }
+.lib-more-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text-body); font-size: 13px; font-weight: 500; text-align: left; cursor: grab; touch-action: pan-y; }
+.lib-more-item:hover { background: var(--surface-hover); }
+.lib-more-item.active { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+.lib-more-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-more-badge { flex: 0 0 auto; padding: 0 7px; border-radius: 999px; background: var(--surface-muted); color: var(--text-muted); font-size: 11px; }
 .lib-empty-state { display: grid; gap: 12px; place-items: center; padding: 56px 16px; border: 1px dashed var(--border-strong); border-radius: 14px; background: var(--surface-subtle); text-align: center; }
 .lib-empty-state[hidden], #library-body[hidden], .lib-folders[hidden] { display: none; }
 .lib-folders { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-subtle); }

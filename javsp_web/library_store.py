@@ -86,7 +86,8 @@ def _ensure_schema(db) -> None:
     CREATE TABLE IF NOT EXISTS libraries (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, preset_id TEXT NOT NULL DEFAULT 'default',
         kind TEXT NOT NULL DEFAULT 'movie',
-        created_at TEXT NOT NULL, last_scan_at TEXT, scan_status TEXT NOT NULL DEFAULT ''
+        created_at TEXT NOT NULL, last_scan_at TEXT, scan_status TEXT NOT NULL DEFAULT '',
+        sort_order REAL NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS roots (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL,
@@ -150,6 +151,7 @@ def _ensure_schema(db) -> None:
     _ensure_scan_skipped_column(db)
     _ensure_film_detached_column(db)
     _ensure_library_kind_column(db)
+    _ensure_library_order_column(db)
     _ensure_film_series_columns(db)
     _migrate_legacy_roots(db)
     _ready.add(key)
@@ -186,6 +188,17 @@ def _ensure_library_kind_column(db) -> None:
         db.execute("ALTER TABLE libraries ADD COLUMN kind TEXT NOT NULL DEFAULT 'movie'")
     # 早期版本写过 'adult' 之类的值，统一归一到 movie（读取时也会归一，这里顺手把库里的值理顺）
     db.execute("UPDATE libraries SET kind='movie' WHERE kind NOT IN ('movie','series')")
+    db.commit()
+
+
+def _ensure_library_order_column(db) -> None:
+    """媒体库在顶部标签栏里的顺序；老库按原来的「创建时间」回填，观感不变。"""
+    if 'sort_order' in _table_columns(db, 'libraries'):
+        return
+    db.execute('ALTER TABLE libraries ADD COLUMN sort_order REAL NOT NULL DEFAULT 0')
+    rows = db.execute('SELECT id FROM libraries ORDER BY created_at, name').fetchall()
+    for index, row in enumerate(rows):
+        db.execute('UPDATE libraries SET sort_order=? WHERE id=?', (float(index), row['id']))
     db.commit()
 
 
@@ -395,7 +408,7 @@ def _library_from_row(db, row: sqlite3.Row) -> dict:
 
 def list_libraries() -> list[dict]:
     with connection() as db:
-        rows = db.execute('SELECT * FROM libraries ORDER BY created_at, name').fetchall()
+        rows = db.execute('SELECT * FROM libraries ORDER BY sort_order, created_at, name').fetchall()
         return [_library_from_row(db, row) for row in rows]
 
 
@@ -415,11 +428,33 @@ def add_library(name: str, preset_id: str = 'default', folders: list | None = No
         if duplicate:
             raise ValueError('已有同名媒体库')
         library_id = uuid.uuid4().hex[:12]
-        db.execute('INSERT INTO libraries(id,name,preset_id,kind,created_at) VALUES(?,?,?,?,?)',
-                   (library_id, clean_name, preset_id or 'default', _normalize_kind(kind), now_iso()))
+        # 新库排在最后：拖动排序把顺序存在 sort_order 里
+        next_order = db.execute('SELECT coalesce(max(sort_order), -1) + 1 AS value FROM libraries').fetchone()['value']
+        db.execute('INSERT INTO libraries(id,name,preset_id,kind,created_at,sort_order) VALUES(?,?,?,?,?,?)',
+                   (library_id, clean_name, preset_id or 'default', _normalize_kind(kind), now_iso(), next_order))
     for folder in folders or []:
         add_folder(library_id, folder.get('path') or '', bool(folder.get('recursive', True)))
     return get_library(library_id)
+
+
+def reorder_libraries(ids: list[str]) -> list[dict]:
+    """按给定顺序保存媒体库顺序（拖拽排序）。
+
+    只认库里已有的 id；没出现在列表里的库保持原有相对顺序排到最后，
+    这样即便客户端拿着过期列表也不会把库弄丢。
+    """
+    wanted = [str(item) for item in ids if str(item or '').strip()]
+    with connection() as db:
+        existing = [row['id'] for row in db.execute(
+            'SELECT id FROM libraries ORDER BY sort_order, created_at, name').fetchall()]
+        if not existing:
+            return []
+        ordered = [item for item in dict.fromkeys(wanted) if item in existing]
+        ordered += [item for item in existing if item not in ordered]
+        for index, library_id in enumerate(ordered):
+            db.execute('UPDATE libraries SET sort_order=? WHERE id=?', (float(index), library_id))
+        db.commit()
+    return list_libraries()
 
 
 def update_library(library_id: str, *, name: str | None = None, preset_id: str | None = None,

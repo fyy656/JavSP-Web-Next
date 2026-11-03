@@ -106,6 +106,27 @@ class LibraryApiTests(unittest.TestCase):
             self.wait_scan(payload['scan']['id'])
         return payload['library']
 
+    def test_library_order_follows_drag_and_drop(self):
+        first = self.create_library('甲库', scan=False)
+        second = self.create_library('乙库', scan=False)
+        third = self.create_library('丙库', scan=False)
+        listed = self.client.get('/api/library/libraries').json()['libraries']
+        self.assertEqual([item['id'] for item in listed], [first['id'], second['id'], third['id']],
+                         '新建的媒体库排在最后')
+        # 把「丙库」拖到最前
+        response = self.client.put('/api/library/libraries/order',
+                                   json={'ids': [third['id'], first['id'], second['id']]})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual([item['id'] for item in response.json()['libraries']],
+                         [third['id'], first['id'], second['id']])
+        again = self.client.get('/api/library/libraries').json()['libraries']
+        self.assertEqual([item['id'] for item in again], [third['id'], first['id'], second['id']],
+                         '顺序要落库，不只是这次响应')
+        # 过期列表（漏了库 / 带了不存在的 id）不能把库弄丢
+        partial = self.client.put('/api/library/libraries/order',
+                                  json={'ids': ['missing', second['id']]}).json()['libraries']
+        self.assertEqual([item['id'] for item in partial], [second['id'], third['id'], first['id']])
+
     def add_folder(self, library_id, path, scan=True):
         response = self.client.post(f'/api/library/libraries/{library_id}/folders',
                                     json={'path': str(path), 'recursive': True, 'scan': scan})

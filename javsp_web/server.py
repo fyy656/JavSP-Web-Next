@@ -2562,6 +2562,11 @@ class LibraryCreateBody(BaseModel):
     kind: Literal["movie", "series"] = "movie"
 
 
+class LibraryOrderBody(BaseModel):
+    """顶部标签栏的拖拽排序结果（媒体库 id 的完整顺序）。"""
+    ids: list[str] = Field(default_factory=list, max_length=200)
+
+
 class LibraryUpdateBody(BaseModel):
     name: str | None = Field(default=None, max_length=80)
     preset_id: str | None = None
@@ -2649,6 +2654,12 @@ def create_library(body: LibraryCreateBody, _: dict = Depends(require_admin)) ->
         except ValueError:
             scan = None
     return {"library": library_store.get_library(library["id"]), "scan": scan}
+
+
+@app.put("/api/library/libraries/order")
+def reorder_libraries(body: LibraryOrderBody, _: dict = Depends(current_user)) -> dict:
+    """保存媒体库标签顺序：只是界面顺序，登录用户都能调整。"""
+    return {"libraries": library_store.reorder_libraries(body.ids)}
 
 
 @app.put("/api/library/libraries/{library_id}")
