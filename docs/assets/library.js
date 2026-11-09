@@ -63,9 +63,24 @@
     }
     return DEFAULT_POSTER_TIER;
   };
+  // 海报形态：竖版（默认，2:3）与横版（16:9，用刮削得到的 fanart）
+  const POSTER_SHAPE_KEY = 'javsp-web.library-poster-shape';
+  const POSTER_SHAPES = [
+    { key: 'portrait', label: '竖版' },
+    { key: 'landscape', label: '横版' },
+  ];
+  const readPosterShape = () => {
+    try {
+      const raw = localStorage.getItem(POSTER_SHAPE_KEY);
+      if (POSTER_SHAPES.some((shape) => shape.key === raw)) return raw;
+    } catch (_) {
+      /* 隐私模式：用默认竖版 */
+    }
+    return 'portrait';
+  };
   const state = {
     libraries: [], activeLibraryId: '', films: [], total: 0, stats: {}, offset: 0,
-    status: 'all', query: '', sort: 'updated', groupBy: '', group: null, groupMode: readGroupMode(), posterTier: readPosterTier(), groups: [],
+    status: 'all', query: '', sort: 'updated', groupBy: '', group: null, groupMode: readGroupMode(), posterTier: readPosterTier(), posterShape: readPosterShape(), groups: [],
     groupsVisible: GROUP_PAGE, librariesFresh: false, playingFilmId: '', previousFilmId: '', playerSwitching: false,
     // 剧集库：点进某部剧后只看它的分集；季列表单独取（分集是分页的）
     seriesFocus: '', seriesInfo: null, seasons: [], seasonFocus: 0, seriesProgress: null,
@@ -117,6 +132,13 @@
   }
 
   const activeLibrary = () => state.libraries.find((item) => item.id === state.activeLibraryId) || null;
+
+  /** 当前媒体库是否只按番号刮削（jav 路径）。标题路径不需要番号。 */
+  function libraryNeedsCode() {
+    const library = activeLibrary();
+    const path = library && library.scrape_path;
+    return !path || path.path === 'jav';
+  }
   const folders = () => activeLibrary()?.folders || [];
   /** 当前库类型：movie（一个目录一部片）/ series（底层目录一部剧） */
   const activeKind = () => (activeLibrary()?.kind || 'movie');
@@ -130,6 +152,7 @@
 
   function toneFor(film) {
     if (film.scrape_state === 'queued' || film.scrape_state === 'running') return { label: '刮削中', tone: 'info' };
+    if (film.scrape_state === 'needs_choice') return { label: '待确认', tone: 'warning' };
     if (film.scrape_state === 'failed' && film.status !== 'complete') return { label: '刮削失败', tone: 'danger' };
     return STATUS[film.status] || STATUS.unscraped;
   }
@@ -489,14 +512,37 @@
     return hasTitle(film) ? (film.title || '') : fileNameOf(film) || film.dvdid || '—';
   }
 
+  /**
+   * 卡片顶部的主标题行：JAV 卡片显示番号，普通影视没有番号就不显示。
+   *
+   * 之前无番号时返回 '—'，电影卡片上会多出一条孤零零的横杠。
+   */
   function headlineOf(film) {
-    return hasTitle(film) ? (film.dvdid || '—') : (fileNameOf(film) || film.dvdid || '—');
+    const code = String(film.dvdid || '').trim();
+    if (code) return code;
+    // 没有番号：有标题就交给下面的 lib-title 显示，不再输出占位横杠
+    if (hasTitle(film)) return '';
+    return fileNameOf(film) || '';
   }
+
+  // 按当前海报形态给卡片选图：横版优先用 fanart，没有就退回竖版封面
+  const isLandscape = () => state.posterShape === 'landscape';
+  const posterUrl = (film) => {
+    const version = encodeURIComponent(film.updated_at || '');
+    const id = encodeURIComponent(film.id);
+    return isLandscape()
+      ? `/api/library/films/${id}/fanart?v=${version}`
+      : `/api/library/films/${id}/cover?v=${version}`;
+  };
+  // 该影片在这套形态下有没有可用的图（决定是否显示"无封面"占位）
+  const hasPoster = (film) => (isLandscape()
+    ? Boolean(film.fanart_path || film.cover_path)
+    : Boolean(film.cover_path));
 
   function cardMarkup(film) {
     const status = toneFor(film);
-    const cover = film.cover_path
-      ? `<img loading="lazy" alt="" src="/api/library/films/${encodeURIComponent(film.id)}/cover?v=${encodeURIComponent(film.updated_at || '')}" onerror="this.closest('.lib-cover').classList.add('lib-cover--empty');this.remove()">`
+    const cover = hasPoster(film)
+      ? `<img loading="lazy" alt="" src="${posterUrl(film)}" onerror="this.closest('.lib-cover').classList.add('lib-cover--empty');this.remove()">`
       : '';
     const placeholder = `<span class="lib-cover-text">${escape(film.dvdid || (film.files?.[0] || '').split(/[\\/]/).pop() || '无封面')}</span>`;
     const title = hasTitle(film) ? film.title : (film.dvdid ? `缺资料 · ${film.dvdid}` : '（缺少标题）');
@@ -507,7 +553,7 @@
         ? '<span class="muted">刮削中</span>' : '')
       : film.scrape_state === 'queued' || film.scrape_state === 'running'
         ? '<button class="button small" type="button" disabled>刮削中</button>'
-        : film.dvdid
+        : film.dvdid || !libraryNeedsCode()
           ? `<button class="button small secondary" type="button" data-lib-scrape="${escape(film.id)}">刮削</button>`
           : `<button class="button small secondary" type="button" data-lib-scrape="${escape(film.id)}">填写番号</button>`;
     return `<article class="lib-card" data-lib-film="${escape(film.id)}">
@@ -516,7 +562,7 @@
       <button class="lib-cover-play" type="button" data-lib-play="${escape(film.id)}" aria-label="播放 ${escape(film.dvdid || '影片')}"><span aria-hidden="true">▶</span></button>
       </div>
       <div class="lib-info">
-        <strong class="lib-id">${escape(headlineOf(film))}</strong>
+        ${headlineOf(film) ? `<strong class="lib-id">${escape(headlineOf(film))}</strong>` : ''}
         <span class="lib-title" title="${escape(displayName(film))}">${escape(title)}</span>
         <small class="lib-meta">${escape(meta)}</small>
       </div>
@@ -531,8 +577,8 @@
 
   /** 剧集卡片：海报 + 剧名 + N 季 M 集（剧集库不刮削，只反映有没有 NFO） */
   function seriesCardMarkup(film) {
-    const cover = film.cover_path
-      ? `<img loading="lazy" alt="" src="${coverUrl(film)}" onerror="this.closest('.lib-cover').classList.add('lib-cover--empty');this.remove()">`
+    const cover = hasPoster(film)
+      ? `<img loading="lazy" alt="" src="${posterUrl(film)}" onerror="this.closest('.lib-cover').classList.add('lib-cover--empty');this.remove()">`
       : '';
     const counts = [film.season_count ? `${film.season_count} 季` : '',
       film.episode_count ? `${film.episode_count} 集` : ''].filter(Boolean).join(' · ');
@@ -678,7 +724,9 @@
     const tier = posterTier(key);
     state.posterTier = tier.key;
     const grid = el('library-grid');
-    if (grid && grid.style) grid.style.setProperty('--lib-card-size', `${tier.size}px`);
+    // 横版是 16:9，同样宽度下会比竖版矮很多；按 1.6 倍放宽，视觉体量才接近
+    const width = state.posterShape === 'landscape' ? Math.round(tier.size * 1.6) : tier.size;
+    if (grid && grid.style) grid.style.setProperty('--lib-card-size', `${width}px`);
     const buttons = document.querySelectorAll ? document.querySelectorAll('[data-poster-tier]') : [];
     buttons.forEach((button) => {
       button.setAttribute('aria-pressed', String(button.dataset.posterTier === tier.key));
@@ -686,6 +734,29 @@
     if (persist) {
       try {
         localStorage.setItem(POSTER_SIZE_KEY, tier.key);
+      } catch (_) {
+        /* 隐私模式下忽略 */
+      }
+    }
+  }
+
+  /** 海报形态：竖版（2:3）/ 横版（16:9，用 fanart）；持久化到本机浏览器 */
+  function applyPosterShape(key, persist = false) {
+    const shape = POSTER_SHAPES.some((item) => item.key === key) ? key : 'portrait';
+    state.posterShape = shape;
+    const grid = el('library-grid');
+    if (grid && grid.classList) {
+      grid.classList.toggle('lib-grid--landscape', shape === 'landscape');
+    }
+    // 横竖版宽度不同，重新应用一次尺寸
+    applyPosterTier(state.posterTier);
+    const buttons = document.querySelectorAll ? document.querySelectorAll('[data-poster-shape]') : [];
+    buttons.forEach((button) => {
+      button.setAttribute('aria-pressed', String(button.dataset.posterShape === shape));
+    });
+    if (persist) {
+      try {
+        localStorage.setItem(POSTER_SHAPE_KEY, shape);
       } catch (_) {
         /* 隐私模式下忽略 */
       }
@@ -742,6 +813,7 @@
       grid.classList.toggle('lib-grid--series', series && Boolean(state.seriesFocus));
     }
     applyPosterTier(state.posterTier);
+    applyPosterShape(state.posterShape);
     const more = el('library-more');
     if (more) {
       const remaining = state.total - state.films.length;
@@ -1071,11 +1143,27 @@
   }
 
   // ------------------------------------------------------------------ 媒体库与文件夹
-  async function fillPresets(select) {
+  /**
+   * 填充预设下拉框。
+   *
+   * 这是异步的：重建 options 会清掉之前的选中值，
+   * 所以期望值必须在这里一并设置，不能调用方先设 value（会被覆盖）。
+   */
+  async function fillPresets(select, expected = null) {
     if (!select) return;
     try {
       const presets = await api('/api/presets');
-      select.innerHTML = (presets || []).map((preset) => `<option value="${escape(preset.id)}">${escape(preset.name || preset.id)}</option>`).join('');
+      const list = presets || [];
+      select.innerHTML = list.length
+        ? list.map((preset) => `<option value="${escape(preset.id)}">${escape(preset.name || preset.id)}</option>`).join('')
+        : '<option value="default">默认预设</option>';
+      // 目标值存在就选中它；不存在则保留当前有效值（避免选到空）
+      const wanted = String(expected ?? select.value ?? '');
+      if (wanted && list.some((preset) => preset.id === wanted)) {
+        select.value = wanted;
+      } else if (!select.value && list.length) {
+        select.value = list[0].id;
+      }
     } catch (error) {
       select.innerHTML = '<option value="default">默认预设</option>';
     }
@@ -1214,9 +1302,8 @@
     if (!library) return;
     el('library-settings-name').value = library.name;
     el('library-settings-message').textContent = '';
-    fillPresets(el('library-settings-preset'));
-    const select = el('library-settings-preset');
-    if (select) select.value = library.preset_id;
+    // 预设下拉框是异步填充的，选中值要一并传进去，否则会被重建的 options 覆盖
+    fillPresets(el('library-settings-preset'), library.preset_id);
     const kindSelect = el('library-settings-kind');
     if (kindSelect) kindSelect.value = library.kind || 'movie';
     el('library-settings-dialog')?.showModal();
@@ -1826,15 +1913,21 @@
           <p class="muted">${formatBytes(film.size_bytes)} · ${(film.files || []).length} 个文件${film.fanart_count ? ` · ${film.fanart_count} 张剧照` : ''}</p>
           ${film.last_error ? `<p class="form-error">${escape(film.last_error)}</p>` : ''}
           ${film.last_task_id ? `<p class="muted">最近任务：<code>${escape(film.last_task_id)}</code></p>` : ''}
+          ${film.scrape_state === 'needs_choice' ? '<p class="lib-choice-hint">⚠ 搜索到多条结果，请确认是哪一部</p>' : ''}
         </div>
       </div>
+      <section id="lib-candidates" class="lib-candidates hidden" aria-live="polite"></section>
       <div class="lib-fields">
-        ${field('dvdid', '番号', film.dvdid)}
-        <small class="muted">${source}</small>
+        ${libraryNeedsCode()
+          ? `${field('dvdid', '番号', film.dvdid)}<small class="muted">${source}</small>`
+          : `${field('tmdb_id', 'TMDb ID', film.tmdb_id || '', ' placeholder="例如 535167"')}
+             ${field('imdb_id', 'IMDb ID', film.imdb_id || '', ' placeholder="例如 tt7605074"')}
+             <small class="muted">留空则按标题自动搜索；填入 ID 可避免同名影片搜错。</small>`}
         ${field('title', '标题', film.title)}
+        ${film.title_source === 'suggested' ? '<small class="muted lib-title-hint">这个标题由文件名推测，请确认或修改后再刮削。</small>' : ''}
         ${field('original_title', '原始标题', film.original_title)}
         <div class="lib-actress-field">
-          <label>女优（用顿号或逗号分隔）<input data-lib-field="actress" value="${escape(actressNames.join('、'))}"></label>
+          <label>${libraryNeedsCode() ? '女优' : '演员'}（用顿号或逗号分隔）<input data-lib-field="actress" value="${escape(actressNames.join('、'))}"></label>
           ${actressLinks}
         </div>
         ${field('release_date', '发行日期', film.release_date, ' placeholder="YYYY-MM-DD"')}
@@ -1873,7 +1966,11 @@
           <p class="muted">分集资料在分集卡片上编辑，季资料在季标题右侧编辑。</p>
         </div>
       </div>
+      <section id="lib-candidates" class="lib-candidates hidden" aria-live="polite"></section>
       <div class="lib-fields">
+        ${field('tmdb_id', 'TMDb ID', film.tmdb_id, ' placeholder="例如 204541"')}
+        ${field('imdb_id', 'IMDb ID', film.imdb_id, ' placeholder="例如 tt20242042"')}
+        <label class="lib-plot-note"><small class="muted">留空则按剧名自动搜索；填入 ID 可避免同名剧集搜错。</small></label>
         ${field('title', '剧名', film.title)}
         ${field('original_title', '原始标题', film.original_title)}
         <label>演员（用顿号或逗号分隔）<input data-lib-field="actress" value="${escape(names.join('、'))}"></label>
@@ -1988,6 +2085,15 @@
       if (message) message.textContent = '';
       const save = el('library-season-save');
       if (save) save.disabled = !isAdmin();
+      // 没有 TMDb ID 就不能刮分集，按钮直接禁用并说明原因
+      const scrape = el('library-season-scrape');
+      if (scrape) {
+        const hasId = Boolean(String(series.tmdb_id || '').trim());
+        scrape.disabled = !isAdmin() || !hasId;
+        scrape.title = hasId
+          ? '按 TMDb 取本季分集资料，写入每集 NFO'
+          : '这部剧还没有 TMDb ID，请先刮削剧集资料或手动填写';
+      }
       const dialog = el('library-season-dialog');
       if (dialog) {
         if (dialog.open) dialog.close();
@@ -1995,6 +2101,38 @@
       }
     } catch (error) {
       showToast(error.message || '读取季资料失败', 'danger');
+    }
+  }
+
+  /** 按 TMDb 取回整季分集资料，写入每集 NFO 与 season.nfo */
+  async function scrapeSeason() {
+    const series = state.seriesInfo;
+    if (!series || state.busy) return;
+    const season = Number(state.seasonTarget) || 1;
+    const message = el('library-season-message');
+    const button = el('library-season-scrape');
+    state.busy = true;
+    if (button) button.disabled = true;
+    if (message) message.textContent = '正在获取本季分集资料…';
+    try {
+      const result = await api(
+        `/api/library/series/${encodeURIComponent(series.id)}/season-scrape`,
+        { method: 'POST', body: JSON.stringify({ season }) });
+      const updated = (result.updated || []).length;
+      const missing = result.missing || [];
+      if (message) {
+        message.textContent = missing.length
+          ? `已写入 ${updated} 集；磁盘上没有第 ${missing.slice(0, 8).join('、')}${missing.length > 8 ? '…' : ''} 集`
+          : `已写入 ${updated} 集`;
+      }
+      showToast(`本季分集资料已写入（${updated} 集）`, 'success');
+      el('library-season-dialog')?.close();
+      await refresh();
+    } catch (error) {
+      if (message) message.textContent = error.message || '刮削分集失败';
+    } finally {
+      state.busy = false;
+      if (button) button.disabled = false;
     }
   }
 
@@ -2027,6 +2165,71 @@
     }
   }
 
+  /** 候选面板：标题搜索命中多条时让用户确认是哪一部（JAV 与电影共用）。 */
+  function candidatesMarkup(film, payload) {
+    const items = (payload && payload.candidates) || [];
+    if (!items.length) return '';
+    const currentTmdb = String(film.tmdb_id || '');
+    const rows = items.map((item, index) => {
+      const selected = currentTmdb && String(item.tmdb_id) === currentTmdb;
+      const poster = item.poster
+        ? `<img class="lib-candidate-poster" src="${escape(item.poster)}" alt="" loading="lazy">`
+        : '<span class="lib-candidate-poster lib-candidate-poster--empty">无图</span>';
+      const year = item.year ? `（${escape(item.year)}）` : '';
+      const score = item.score ? `<span class="lib-candidate-score">★ ${escape(String(item.score))}</span>` : '';
+      return `<li class="lib-candidate${selected ? ' selected' : ''}">
+        ${poster}
+        <div class="lib-candidate-body">
+          <strong>${escape(item.title || '(无标题)')}${year}</strong>
+          ${item.original_title && item.original_title !== item.title ? `<small class="muted">${escape(item.original_title)}</small>` : ''}
+          ${item.overview ? `<small class="muted lib-candidate-plot">${escape(item.overview)}</small>` : ''}
+          <span class="lib-candidate-meta">TMDb ${escape(String(item.tmdb_id || ''))} ${score}</span>
+        </div>
+        <button class="button small ${selected ? 'secondary' : 'primary'}" type="button"
+          data-lib-choose="${escape(film.id)}" data-tmdb-id="${escape(String(item.tmdb_id || ''))}"
+          ${selected ? 'disabled' : ''}>${selected ? '当前使用' : '用这个'}</button>
+      </li>`;
+    }).join('');
+    return `<div class="lib-candidates-head">
+        <div><strong>选择影片</strong><span class="muted">搜到 ${items.length} 条结果，请确认是哪一部</span></div>
+        <button class="icon-button" type="button" data-lib-candidates-close aria-label="收起候选">×</button>
+      </div>
+      <ul class="lib-candidates-list">${rows}</ul>`;
+  }
+
+  async function loadCandidates(film) {
+    const host = el('lib-candidates');
+    if (!host) return;
+    if (!state.libraries.length && !film) return;
+    try {
+      const payload = await api(`/api/library/films/${encodeURIComponent(film.id)}/candidates`);
+      const markup = candidatesMarkup(film, payload);
+      if (markup) {
+        host.innerHTML = markup;
+        host.classList.remove('hidden');
+      } else {
+        host.innerHTML = '';
+        host.classList.add('hidden');
+      }
+    } catch (_) {
+      host.classList.add('hidden');
+    }
+  }
+
+  async function chooseCandidate(filmId, tmdbId) {
+    try {
+      await api(`/api/library/films/${encodeURIComponent(filmId)}/choose`, {
+        method: 'POST',
+        body: JSON.stringify({ tmdb_id: tmdbId || null }),
+      });
+      showToast('已按所选影片重新刮削');
+      el('library-film-dialog')?.close();
+      await refresh();
+    } catch (error) {
+      showToast(error.message || '选择失败', 'danger');
+    }
+  }
+
   async function openFilm(filmId) {
     destroyPlayer();
     try {
@@ -2053,6 +2256,8 @@
       if (scrape) scrape.disabled = state.busy;
       const error = el('library-film-message');
       if (error) error.textContent = '';
+      // 多结果时展示候选面板，让用户确认是哪一部
+      await loadCandidates(film);
     } catch (error) {
       showToast(error.message || '读取影片详情失败', 'danger');
     }
@@ -2113,8 +2318,7 @@
         showToast('已保存并开始刮削');
       } else {
         showToast('资料已保存');
-      }
-      el('library-film-dialog')?.close();
+      }      el('library-film-dialog')?.close();
       await refresh();
     } catch (error) {
       if (messageTarget) messageTarget.textContent = error.message || '保存失败';
@@ -2126,7 +2330,8 @@
   async function scrapeFilm(filmId) {
     const film = state.films.find((item) => item.id === filmId);
     if (!film) return;
-    if (!film.dvdid) {
+    // 标题路径（电影/剧集）不需要番号：有标题或外部 ID 就能直接刮
+    if (!film.dvdid && libraryNeedsCode()) {
       await openFilm(filmId);
       const input = el('library-film-dialog')?.querySelector('[data-lib-field="dvdid"]');
       input?.focus();
@@ -2250,6 +2455,14 @@
       applyPosterTier(posterTierButton.dataset.posterTier, true);
       return;
     }
+    const posterShapeButton = event.target.closest('[data-poster-shape]');
+    if (posterShapeButton) {
+      event.preventDefault();
+      applyPosterShape(posterShapeButton.dataset.posterShape, true);
+      // 换形态要重绘卡片：图片 URL 与占位判断都随之改变
+      render();
+      return;
+    }
     if (event.target.closest('#library-scan')) {
       scan();
       return;
@@ -2359,6 +2572,16 @@
       scrapeFilm(scrape.dataset.libScrape);
       return;
     }
+    const choose = event.target.closest('[data-lib-choose]');
+    if (choose) {
+      event.preventDefault();
+      chooseCandidate(choose.dataset.libChoose, choose.dataset.tmdbId);
+      return;
+    }
+    if (event.target.closest('[data-lib-candidates-close]')) {
+      el('lib-candidates')?.classList.add('hidden');
+      return;
+    }
     if (event.target.closest('#library-more')) {
       loadFilms({ append: true }).then(render).catch((error) => message(error.message));
       return;
@@ -2398,6 +2621,7 @@
         .finally(() => { button.disabled = false; });
       return;
     }
+    if (event.target.closest('#library-season-scrape')) { scrapeSeason(); return; }
     if (event.target.closest('#library-season-save')) { saveSeasonNfo(); return; }
     if (event.target.closest('#library-film-save')) { saveFilm({ scrape: false }); return; }
     if (event.target.closest('#library-film-scrape')) { saveFilm({ scrape: true }); return; }
@@ -2405,6 +2629,7 @@
 
   bindPlayerLifecycle();
   applyPosterTier(state.posterTier);
+  applyPosterShape(state.posterShape);
 
   document.addEventListener('change', (event) => {
     if (event.target.id === 'library-sort') {
@@ -2469,6 +2694,8 @@
       seriesCardMarkup, seriesHeaderMarkup, episodesMarkup, episodeRowMarkup, render, gridMarkup,
       activeKind, seriesMode, SEASON_LABEL, episodeLabel, episodeNeighbors, groupNavMarkup, updateEpisodeNav,
       detailMarkup, parseSeasonNfo, buildSeasonNfo,
+      // 媒体库设置：预设下拉框的异步回填（选中值必须一并传入）
+      fillPresets,
     },
 
   };

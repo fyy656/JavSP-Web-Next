@@ -1,4 +1,4 @@
-const state = { user: null, tasks: [], taskTotal: 0, taskPage: 0, taskPageSize: 50, tasksLoading: false, presets: [], downloaders: [], mediaServers: [], pathMappings: [], autoScrapeRules: [], autoScrapeSchedules: [], downloadAutoScrapeRuns: [], crawlerSources: [], disabledBuiltInCrawlers: [], activeCrawlerCodeName: '', runtime: null, activeAutoScrapeRun: null, activeAutoScrapeHistory: null, activeDownloadAutoScrapeRun: null, activeTaskDetail: null, taskDetailLogSelecting: false, taskMetadataEditing: false, pendingMetadataRefresh: null, overviewQuery: '', overviewSort: { key: 'created_at', direction: 'desc' }, overviewSelectionMode: false, overviewSelectionFeedback: new Set(), activeDownloaderId: null, activeDownloads: [], activeDownloader: null, downloadSort: { key: 'added_on', direction: 'desc' }, editingPreset: null, editingUser: null, pendingDeleteTask: null, pendingConfirm: null, selectedOverviewTasks: new Set(), selectedTaskIds: new Set(), taskSelectionMode: false, taskSelectAnchor: '', pathBrowser: { kind: 'directory', target: 'manual', currentPath: '/' }, formValues: {}, presetMode: null, logScroll: {}, logOpen: {}, taskOpen: {}, taskStatus: {}, googleCoverDialogTaskId: null, googleCoverDialogDismissed: false, privacyMode: document.documentElement.dataset.privacyMode === '1' };
+const state = { user: null, tasks: [], taskTotal: 0, taskPage: 0, taskPageSize: 50, tasksLoading: false, presets: [], downloaders: [], mediaServers: [], pathMappings: [], autoScrapeRules: [], autoScrapeSchedules: [], downloadAutoScrapeRuns: [], crawlerSources: [], disabledBuiltInCrawlers: [], scrapers: [], scraperFilter: 'all', scraperSearch: '', scraperActive: '', scraperSourceEditable: false, activeCrawlerCodeName: '', runtime: null, activeAutoScrapeRun: null, activeAutoScrapeHistory: null, activeDownloadAutoScrapeRun: null, activeTaskDetail: null, taskDetailLogSelecting: false, taskMetadataEditing: false, pendingMetadataRefresh: null, overviewQuery: '', overviewSort: { key: 'created_at', direction: 'desc' }, overviewSelectionMode: false, overviewSelectionFeedback: new Set(), activeDownloaderId: null, activeDownloads: [], activeDownloader: null, downloadSort: { key: 'added_on', direction: 'desc' }, editingPreset: null, editingUser: null, pendingDeleteTask: null, pendingConfirm: null, selectedOverviewTasks: new Set(), selectedTaskIds: new Set(), taskSelectionMode: false, taskSelectAnchor: '', pathBrowser: { kind: 'directory', target: 'manual', currentPath: '/' }, formValues: {}, presetMode: null, presetKind: 'jav', presetKindLocked: false, logScroll: {}, logOpen: {}, taskOpen: {}, taskStatus: {}, googleCoverDialogTaskId: null, googleCoverDialogDismissed: false, privacyMode: document.documentElement.dataset.privacyMode === '1' };
 const OVERVIEW_PAGE_SIZES = [12, 24, 48, 96];
 // 其他脚本（library.js 等）需要读取当前用户，顶层 const 不会自动挂到 window
 window.JavspState = state;
@@ -39,9 +39,8 @@ const REQUIRED_MOVIE_FIELDS = [
 ];
 const FORM_TABS = [
   { id: 'scanner', section: 'scanner', label: '扫描器', description: '选择要扫描的文件，跳过不需要的目录。' },
-  { id: 'media-types', section: 'scanner', prefixes: ['media_types'], label: '影片分类', description: '按文件名识别影片类型。' },
   { id: 'network', section: 'network', label: '网络', description: '设置代理、重试次数和网络请求超时。' },
-  { id: 'crawler', section: 'crawler', label: '爬虫', description: '选择资料来源，调整查询顺序。' },
+  { id: 'crawler', section: 'crawler', label: '刮削器', description: '选择用哪些刮削器取资料；按「能做什么」自动分派，不必再区分 JAV 或普通电影。' },
   { id: 'folder', section: 'summarizer', prefixes: ['move_files', 'existing_file_policy', 'path', 'title'], label: '文件夹整理', description: '设置输出目录、文件名、路径长度和文件移动规则。' },
   { id: 'defaults', section: 'summarizer', prefixes: ['default'], label: '替代文本', description: '没有查到的资料，用什么文字代替。' },
   { id: 'images', section: 'summarizer', prefixes: ['cover', 'fanart', 'extra_fanarts'], label: '图片', description: '设置封面、横版封面、裁剪和剧照下载规则。' },
@@ -49,6 +48,38 @@ const FORM_TABS = [
   { id: 'translator', section: 'translator', label: '翻译器', description: '选择翻译方式和内容。' },
   { id: 'other', section: 'other', label: '其他', description: 'JavSP 命令行选项。' },
 ];
+// 高级页签：默认收起，一般情况无需修改（避免误删 fallback 分类导致预设不可用）。
+const ADVANCED_TABS = [
+  { id: 'media-types', section: 'scanner', prefixes: ['media_types'], label: '影片分类', description: '按文件名识别番号；只影响文件识别与调度分组，日常刮削无需改动。' },
+];
+
+// 「电影 / 剧集」预设只保留真正生效的设置。
+// 标题路径不经过 JavSP 引擎：整理、裁剪、剧照、番号规则全部不生效，
+// 所以这些面板不显示，避免让人以为设置坏了。
+const MEDIA_FORM_TABS = [
+  { id: 'scanner', section: 'scanner', prefixes: ['minimum_size', 'ignore_folders', 'extensions', 'strm_ignore_minimum_size'],
+    label: '扫描器', description: '决定哪些文件会被扫描。影视只按文件名/目录名取标题，不需要番号规则。' },
+  { id: 'crawler', section: 'crawler', label: '刮削器',
+    description: '按顺序调用这些刮削器取资料；有 TMDb / IMDb ID 时优先按 ID 精确匹配。' },
+  { id: 'network', section: 'network', label: '网络', description: '代理、重试与超时。' },
+];
+
+const PRESET_KINDS = [
+  { key: 'jav', label: 'JAV', description: '按番号刮削；使用完整 JavSP 整理流程（番号识别、分类、封面裁剪、文件整理）。' },
+  { key: 'media', label: '电影 / 剧集', description: '按标题或 TMDb/IMDb ID 刮削；不认番号，不做整理与裁剪。' },
+];
+
+const presetKindOf = (preset) => {
+  const declared = String(preset?.kind || '').toLowerCase();
+  if (PRESET_KINDS.some((item) => item.key === declared)) return declared;
+  // 老预设没有 kind：按刮削路径推断（title/hybrid → 影视）
+  const path = String(preset?.scrape_path || state?.presetPathCache?.[preset?.id] || '');
+  if (path === 'title' || path === 'hybrid') return 'media';
+  return 'jav';
+};
+
+const formTabsFor = (kind) => (kind === 'media' ? MEDIA_FORM_TABS : FORM_TABS);
+const advancedTabsFor = (kind) => (kind === 'media' ? [] : ADVANCED_TABS);
 const NAMING_RULE_VARIABLES = [
   ['num', '番号'], ['title', '标题'], ['rawtitle', '原始标题'], ['filename', '原始文件名'], ['actress', '女优'], ['score', '评分'],
   ['censor', '码状态'], ['serial', '系列'], ['director', '导演'], ['producer', '制作商'], ['publisher', '发行商'],
@@ -266,15 +297,10 @@ function readMediaTypesControl() {
 }
 
 function crawlerSelectionFromDom() {
-  const selection = {};
-  document.querySelectorAll('.crawler-config-group').forEach((group) => {
-    const name = group.dataset.crawlerGroup;
-    if (!name) return;
-    selection[name] = [...group.querySelectorAll('[data-crawler-value]')]
-      .map((tag) => String(tag.dataset.crawlerValue || '').trim())
-      .filter(Boolean);
-  });
-  return selection;
+  // 预设里的刮削器是一份扁平的有序列表
+  return [...document.querySelectorAll('[data-crawler-value]')]
+    .map((tag) => String(tag.dataset.crawlerValue || '').trim())
+    .filter(Boolean);
 }
 
 function refreshCrawlerSelectionForMediaTypes(selection = crawlerSelectionFromDom()) {
@@ -290,21 +316,12 @@ document.addEventListener('change', (event) => {
     loadTasks();
     return;
   }
+  // 影片分类的规则改动不再影响刮削器选择（预设里是一份扁平列表）
   const control = event.target.closest?.('[data-media-type-rule]');
   if (!control) return;
-  const selection = crawlerSelectionFromDom();
-  const idInput = control.querySelector('[data-media-type-id]');
-  const oldId = idInput?.defaultValue.trim().toLowerCase();
-  const types = readMediaTypesControl();
-  const currentId = idInput?.value.trim().toLowerCase();
-  if (oldId && currentId && oldId !== currentId && selection[oldId] && !selection[currentId]) {
-    selection[currentId] = selection[oldId];
-    delete selection[oldId];
-  }
   state.formValues ||= {};
   state.formValues.scanner ||= {};
-  state.formValues.scanner.media_types = types;
-  refreshCrawlerSelectionForMediaTypes(selection);
+  state.formValues.scanner.media_types = readMediaTypesControl();
 });
 
 function configArrayTagMarkup(value) {
@@ -375,17 +392,32 @@ function renderPresetNavigation() {
   const panels = $('.preset-tab-panels');
   if (!tabs || !panels) return;
   const intro = $('.preset-editor-heading .muted');
-  if (intro) intro.textContent = '选择下方分类进行设置。';
-  tabs.innerHTML = FORM_TABS.map((tab, index) => `<button class="preset-tab${index === 0 ? ' active' : ''}" type="button" data-preset-tab="${tab.id}">${tab.label}</button>`).join('');
-  panels.innerHTML = FORM_TABS.map((tab, index) => {
+  const kind = state.presetKind || 'jav';
+  const formTabs = formTabsFor(kind);
+  const advancedTabsList = advancedTabsFor(kind);
+  if (intro) {
+    intro.textContent = kind === 'media'
+      ? '电影 / 剧集预设只显示真正生效的设置。'
+      : '选择下方分类进行设置。';
+  }
+  const basicTabs = formTabs.map((tab, index) => `<button class="preset-tab${index === 0 ? ' active' : ''}" type="button" data-preset-tab="${tab.id}">${tab.label}</button>`).join('');
+  // 高级页签折在「高级」里，默认不展开；影视预设没有高级页签
+  const advancedTabs = advancedTabsList.length
+    ? `<details class="preset-advanced"><summary>高级</summary><div class="preset-advanced-tabs">${advancedTabsList.map((tab) => `<button class="preset-tab preset-tab-advanced" type="button" data-preset-tab="${tab.id}">${tab.label}</button>`).join('')}</div><p class="muted">一般情况无需修改。仅当文件识别不出番号、或需要自定义识别规则时才调整。</p></details>`
+    : '';
+  tabs.innerHTML = basicTabs + advancedTabs;
+  panels.innerHTML = [...formTabs, ...advancedTabsList].map((tab, index) => {
     const description = tab.description;
-    return `<section class="preset-tab-panel${index === 0 ? ' active' : ''}" data-preset-panel="${tab.id}"><div class="tab-intro"><strong>${tab.label}</strong><span>${description}</span></div><div id="preset-fields-${tab.id}" class="config-fields"></div></section>`;
+    const advanced = advancedTabsList.some((item) => item.id === tab.id);
+    return `<section class="preset-tab-panel${index === 0 ? ' active' : ''}${advanced ? ' preset-tab-panel-advanced' : ''}" data-preset-panel="${tab.id}"><div class="tab-intro"><strong>${tab.label}</strong>${advanced ? ' <span class="badge">高级</span>' : ''}<span>${description}</span></div><div id="preset-fields-${tab.id}" class="config-fields"></div></section>`;
   }).join('');
 }
 
 function renderConfigFields() {
   if (state.formValues?.summarizer) state.formValues.summarizer.existing_file_policy ??= 'never';
-  FORM_TABS.forEach((tab) => {
+  const kind = state.presetKind || 'jav';
+  const activeTabs = [...formTabsFor(kind), ...advancedTabsFor(kind)];
+  activeTabs.forEach((tab) => {
     const container = $(`#preset-fields-${tab.id}`);
     if (!container) return;
     const values = state.formValues?.[tab.section] || {};
@@ -397,7 +429,9 @@ function renderConfigFields() {
       if (tab.section === 'scanner' && (path === 'input_directory' || (tab.id === 'scanner' && path === 'media_types'))) return;
       if (tab.section === 'translator' && path === 'engine') {
         paths.push([path, value]);
-      } else if (tab.section === 'crawler' && path === 'selection') {
+      } else if (tab.section === 'crawler' && (path === 'selection' || path === 'scrapers')) {
+        // 刮削器只渲染一次（优先新字段 scrapers）
+        if (path === 'selection' && 'scrapers' in values) return;
         paths.push([path, value]);
       } else if (value && typeof value === 'object' && !Array.isArray(value)) {
         Object.entries(value).forEach(([key, item]) => walk(item, path ? `${path}.${key}` : key));
@@ -418,7 +452,8 @@ function renderConfigFields() {
       }
       const placeholder = sourcePath === 'network.proxy_server' ? 'http://127.0.0.1:7890 或 socks5://127.0.0.1:7890' : '';
       const inputValue = value === null || value === undefined ? '' : (sourcePath === 'scanner.media_types' && typeof value !== 'string' ? JSON.stringify(value, null, 2) : displayFieldValue(value));
-      const control = sourcePath === 'crawler.selection' ? crawlerConfigMarkup(value) : (sourcePath === 'translator.engine' ? translatorEngineControl(value) : (boolean ? `<select class="config-field-input" data-config-path="${sourcePath}"><option value="true"${value ? ' selected' : ''}>是</option><option value="false"${value ? '' : ' selected'}>否</option></select>` : (complex ? `<textarea class="config-field-input" data-config-path="${sourcePath}" spellcheck="false">${escapeHtml(inputValue)}</textarea>` : `<input class="config-field-input" data-config-path="${sourcePath}" value="${escapeHtml(inputValue)}"${placeholder ? ` placeholder="${escapeHtml(placeholder)}"` : ''}>`)));
+      const isScraperPicker = sourcePath === 'crawler.selection' || sourcePath === 'crawler.scrapers';
+      const control = isScraperPicker ? crawlerConfigMarkup(value) : (sourcePath === 'translator.engine' ? translatorEngineControl(value) : (boolean ? `<select class="config-field-input" data-config-path="${sourcePath}"><option value="true"${value ? ' selected' : ''}>是</option><option value="false"${value ? '' : ' selected'}>否</option></select>` : (complex ? `<textarea class="config-field-input" data-config-path="${sourcePath}" spellcheck="false">${escapeHtml(inputValue)}</textarea>` : `<input class="config-field-input" data-config-path="${sourcePath}" value="${escapeHtml(inputValue)}"${placeholder ? ` placeholder="${escapeHtml(placeholder)}"` : ''}>`)));
       const description = fieldDescription(sourcePath, value);
       const note = fieldNote(sourcePath, value);
       const nativePickerAllowed = state.runtime?.local_client !== false;
@@ -482,15 +517,12 @@ function readConfigFields() {
   if (document.querySelector('[data-config-path="crawler.required_keys"]')) {
     setPathValue(values, 'crawler.required_keys', requiredKeys);
   }
-  const crawlerSelection = {};
-  document.querySelectorAll('.crawler-config-group').forEach((group) => {
-    const name = group.dataset.crawlerGroup;
-    if (!name) return;
-    crawlerSelection[name] = [...group.querySelectorAll('[data-crawler-value]')]
-      .map((tag) => String(tag.dataset.crawlerValue || '').trim())
-      .filter(Boolean);
-  });
-  if (Object.keys(crawlerSelection).length) setPathValue(values, 'crawler.selection', crawlerSelection);
+  // 预设里的刮削器是一份扁平有序列表（默认空）
+  if (document.querySelector('[data-crawler-selection-control]')) {
+    setPathValue(values, 'crawler.scrapers', crawlerSelectionFromDom());
+    // 旧字段不再维护，避免保存时又写回按分类的结构
+    if (values.crawler && typeof values.crawler === 'object') delete values.crawler.selection;
+  }
   return Object.fromEntries(FORM_SECTIONS.map((section) => [section, values[section] || {}]));
 }
 
@@ -507,82 +539,341 @@ function proxyConnectivityResultMarkup(result) {
 
 function crawlerConfigMarkup(selection = {}) {
   return `<div data-crawler-selection-control>${crawlerConfigTagsMarkup(selection)}</div>`;
-  return Object.entries(CRAWLER_GROUPS).map(([group, label]) => {
-    const selected = Array.isArray(selection[group]) ? selection[group] : [];
-    const options = CRAWLER_IDS.filter((id) => !selected.includes(id)).map((id) => `<option value="${id}">${id}</option>`).join('');
-    return `<div class="crawler-config-group" data-crawler-group="${group}"><h3>${label}爬虫</h3><div class="crawler-config-list">${selected.map((id, index) => `<div class="crawler-config-row"><select class="crawler-selection">${CRAWLER_IDS.map((option) => `<option value="${option}"${option === id ? ' selected' : ''}>${option}</option>`).join('')}</select><button class="button secondary crawler-move" type="button" data-direction="up"${index ? '' : ' disabled'}>上移</button><button class="button secondary crawler-move" type="button" data-direction="down"${index === selected.length - 1 ? ' disabled' : ''}>下移</button><button class="button danger crawler-remove" type="button">删除</button></div>`).join('')}</div><div class="crawler-add"><select class="crawler-add-select"><option value="">添加爬虫</option>${options}</select><button class="button secondary crawler-add-button" type="button">添加</button></div></div>`;
-  }).join('');
+}
+
+// 已启用的刮削器（供预设页挑选）。扁平列表，不按能力/分类分组。
+function enabledScraperOptions() {
+  const disabled = new Set(state.disabledBuiltInCrawlers || []);
+  const fromState = (state.scrapers || []).map((item) => ({
+    name: item.name, display_name: item.display_name || item.name,
+    type: item.type, enabled: item.enabled,
+  }));
+  const source = fromState.length ? fromState : (state.crawlerSources || []).map((item) => ({
+    name: item.name, display_name: item.display_name || item.name,
+    type: 'site', enabled: !disabled.has(item.name),
+  }));
+  return source.filter((item) => !disabled.has(item.name) && item.enabled !== false);
+}
+
+function resolveScraperName(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  const options = enabledScraperOptions();
+  const exact = options.find((item) => item.name === raw || item.display_name === raw);
+  if (exact) return exact.name;
+  // 允许保留已在配置里的旧 / 自定义模块名
+  if (/^[a-z][a-z0-9_]*$/.test(raw)) return raw;
+  return '';
+}
+
+// 预设里保存的刮削器有序列表：兼容旧的「按分类分组」结构
+function presetScraperList(selection) {
+  if (Array.isArray(selection)) return selection.map((item) => String(item || '').trim()).filter(Boolean);
+  if (selection && typeof selection === 'object') {
+    const ordered = [];
+    const keys = ['normal', ...Object.keys(selection).filter((key) => key !== 'normal')];
+    keys.forEach((key) => {
+      const names = selection[key];
+      if (Array.isArray(names)) ordered.push(...names.map((item) => String(item || '').trim()).filter(Boolean));
+    });
+    return [...new Set(ordered)];
+  }
+  return [];
 }
 
 function crawlerConfigTagsMarkup(selection = {}) {
   const disabled = new Set(state.disabledBuiltInCrawlers || []);
-  const knownNames = [...new Set([
-    ...CRAWLER_IDS,
-    ...(state.crawlerSources || []).map((crawler) => String(crawler?.name || '')),
-    ...Object.values(selection || {}).flatMap((names) => Array.isArray(names) ? names : []),
-  ].filter((name) => /^[a-z][a-z0-9_]*$/.test(name) && !disabled.has(name)))].sort();
-  const options = knownNames.map((name) => `<option value="${escapeHtml(name)}"></option>`).join('');
-  return mediaTypesFromForm().map((definition) => {
-    const group = definition.id;
-    const selected = Array.isArray(selection[group]) ? selection[group].map((name) => String(name).trim()).filter((name) => name && !disabled.has(name)) : [];
-    const tags = selected.map((name) => `<span class="crawler-tag" data-crawler-value="${escapeHtml(name)}"><code>${escapeHtml(name)}</code><button class="crawler-tag-remove" type="button" data-remove-crawler-tag title="\u5220\u9664 ${escapeHtml(name)}" aria-label="\u5220\u9664 ${escapeHtml(name)}">\u00d7</button></span>`).join('');
-    const source = definition.identifier_kind === 'cid' ? 'CID' : 'DVDID';
-    const detail = definition.detector === 'cid'
-      ? 'CID \u5185\u7f6e\u8bc6\u522b'
-      : (definition.detector === 'fallback' ? '\u9ed8\u8ba4\u515c\u5e95\u5206\u7c7b' : (BUILT_IN_MEDIA_TYPE_IDS.has(definition.id) ? '\u5185\u7f6e\u6587\u4ef6\u540d\u8bc6\u522b' : '\u81ea\u5b9a\u4e49\u6587\u4ef6\u540d\u8bc6\u522b'));
-    return `<section class="crawler-config-group" data-crawler-group="${escapeHtml(group)}"><div class="crawler-group-heading"><div><span class="crawler-group-source">${source}</span><h3>${escapeHtml(definition.name || definition.id)}</h3><p>${escapeHtml(detail)}</p></div></div><div class="crawler-group-selection"><span class="crawler-group-selection-label">\u7528\u4e8e\u6b64\u5206\u7c7b\u7684\u722c\u866b</span><div class="crawler-config-list crawler-tag-list">${tags}</div><div class="crawler-add"><input class="crawler-add-input" list="crawler-name-options" maxlength="80" autocomplete="off" placeholder="\u8f93\u5165\u722c\u866b\u540d\u79f0"><button class="icon-button crawler-add-button" type="button" title="\u6dfb\u52a0\u722c\u866b" aria-label="\u6dfb\u52a0\u722c\u866b">+</button><datalist id="crawler-name-options">${options}</datalist></div></div></section>`;
+  const enabled = enabledScraperOptions();
+  const nameMap = new Map(enabled.map((item) => [item.name, item]));
+  const selected = presetScraperList(selection).filter((name) => !disabled.has(name));
+  const tags = selected.map((name, index) => {
+    const item = nameMap.get(name);
+    const label = item ? item.display_name : name;
+    const up = index > 0 ? `<button class="crawler-tag-move" type="button" data-crawler-move="up" data-crawler-move-name="${escapeHtml(name)}" title="上移" aria-label="上移 ${escapeHtml(name)}">↑</button>` : '';
+    const down = index < selected.length - 1 ? `<button class="crawler-tag-move" type="button" data-crawler-move="down" data-crawler-move-name="${escapeHtml(name)}" title="下移" aria-label="下移 ${escapeHtml(name)}">↓</button>` : '';
+    return `<span class="crawler-tag" data-crawler-value="${escapeHtml(name)}" title="${escapeHtml(name)}"><span class="crawler-tag-order">${index + 1}</span><strong class="crawler-tag-label">${escapeHtml(label)}</strong><code>${escapeHtml(name)}</code>${up}${down}<button class="crawler-tag-remove" type="button" data-remove-crawler-tag title="移除 ${escapeHtml(name)}" aria-label="移除 ${escapeHtml(name)}">×</button></span>`;
   }).join('');
+  const available = enabled.filter((item) => !selected.includes(item.name));
+  const library = available.length
+    ? `<div class="crawler-library" data-crawler-library>${available.map((item) => `<button class="crawler-pick" type="button" data-crawler-pick="${escapeHtml(item.name)}" title="添加 ${escapeHtml(item.display_name)}">＋ ${escapeHtml(item.display_name)}</button>`).join('')}</div>`
+    : '<p class="muted crawler-library-empty">所有已启用的刮削器都已加入。</p>';
+  return `<div class="crawler-flat-picker">
+    <div class="crawler-flat-selected">
+      <span class="crawler-flat-label">本预设使用的刮削器（按顺序并发执行，靠前的优先提供字段）</span>
+      <div class="crawler-config-list crawler-tag-list">${tags || '<span class="muted crawler-tag-empty">还没有添加刮削器。从下方选择，或到「刮削器管理」启用更多。</span>'}</div>
+    </div>
+    <div class="crawler-flat-add">
+      <span class="crawler-flat-label">可添加的刮削器</span>
+      ${library}
+      <div class="crawler-add"><input class="crawler-add-input" list="crawler-name-options" maxlength="80" autocomplete="off" placeholder="输入或选择刮削器名称"><button class="icon-button crawler-add-button" type="button" title="添加刮削器" aria-label="添加刮削器">＋</button><datalist id="crawler-name-options">${enabled.map((item) => `<option value="${escapeHtml(item.name)}">${escapeHtml(item.display_name)}（${escapeHtml(item.name)}）</option>`).join('')}</datalist></div>
+    </div>
+  </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// 刮削器（搭积木）管理
+// ---------------------------------------------------------------------------
+const SCRAPER_TYPE_LABELS = { site: '站点爬虫', api: 'API 刮削器', local: '本地 / 离线' };
+const SCRAPER_KIND_LABELS = { built_in: '内置', plugin: '插件', custom: '自定义' };
+// 状态逐条翻译（对齐后端 11 种 state），http_error 再按状态码细分
+const SCRAPER_STATUS_LABELS = {
+  ok: '可用',
+  not_found: '未获取到测试数据',
+  invalid_response: '数据解析失败或不完整',
+  http_error: 'HTTP 响应异常',
+  timeout: '连接超时',
+  dns_error: '域名解析失败',
+  tls_error: '证书验证失败',
+  network_error: '网络或代理连接失败',
+  request_error: '请求异常',
+  canceled: '已取消',
+  unknown: '未检测',
+};
+const SCRAPER_HTTP_HINTS = { 401: '需要认证', 403: '访问被拒绝', 407: '代理需要认证', 429: '请求过于频繁' };
+function scraperByName(name) {
+  return (state.scrapers || []).find((item) => item.name === name) || null;
+}
+function scraperDisplayName(name) {
+  const item = scraperByName(name);
+  return (item && item.display_name) || name;
+}
+function scraperStatusLabel(status) {
+  const stateName = (status && status.state) || 'unknown';
+  const code = Number(status && status.http_status) || 0;
+  if (stateName === 'http_error' && SCRAPER_HTTP_HINTS[code]) return SCRAPER_HTTP_HINTS[code];
+  return SCRAPER_STATUS_LABELS[stateName] || '未检测';
+}
+function scraperStatusTone(stateName) {
+  if (stateName === 'ok') return 'ok';
+  if (['not_found', 'invalid_response', 'http_error'].includes(stateName)) return 'warn';
+  if (['timeout', 'dns_error', 'tls_error', 'network_error', 'request_error'].includes(stateName)) return 'bad';
+  return 'idle';
+}
+function scraperStatusDot(status) {
+  const stateName = (status && status.state) || 'unknown';
+  const tone = scraperStatusTone(stateName);
+  const label = scraperStatusLabel(status);
+  return `<span class="scraper-status scraper-status-${tone}" title="${escapeHtml((status && status.message) || label)}"><i class="scraper-status-dot"></i>${escapeHtml(label)}</span>`;
 }
 
 async function loadCrawlerNames() {
+  // 预设「爬虫」页仍沿用这两个字段；这里从新的刮削器目录派生，保持向后兼容。
   try {
-    const result = await api('/api/crawler-config/names');
-    state.crawlerSources = result.crawlers || [];
-    state.disabledBuiltInCrawlers = result.disabled_built_ins || [];
+    const result = await api('/api/scrapers');
+    state.scrapers = result.scrapers || [];
+    state.crawlerSources = state.scrapers.filter((item) => item.enabled)
+      .map((item) => ({ name: item.name, display_name: item.display_name, kind: item.kind }));
+    state.disabledBuiltInCrawlers = state.scrapers.filter((item) => !item.enabled).map((item) => item.name);
     if (state.presetMode === 'form') renderConfigFields();
-  } catch (_) { /* Manual input remains available when the name list cannot load. */ }
+  } catch (_) { /* 手动输入仍然可用：退回旧目录接口 */
+    try {
+      const result = await api('/api/crawler-config/names');
+      state.crawlerSources = result.crawlers || [];
+      state.disabledBuiltInCrawlers = result.disabled_built_ins || [];
+      if (state.presetMode === 'form') renderConfigFields();
+    } catch (_) { /* 保留已有列表 */ }
+  }
+}
+
+function scraperCardMarkup(item) {
+  const status = item.status || { state: 'unknown', message: '' };
+  const typeLabel = SCRAPER_TYPE_LABELS[item.type] || item.type;
+  const kindLabel = SCRAPER_KIND_LABELS[item.kind] || item.kind;
+  const configured = (item.settings_schema || []).filter((field) => item.settings && item.settings[field.key]).length;
+  const needsSetup = (item.settings_schema || []).some((field) => field.required && !(item.settings && item.settings[field.key]));
+  const setupHint = needsSetup ? '<span class="scraper-needs-setup">待配置</span>' : '';
+  const disabledNote = item.enabled ? '' : '<span class="scraper-disabled-note">已停用，不会出现在预设中</span>';
+  const editSource = item.editable_source ? `<button class="button secondary small" type="button" data-scraper-source="${escapeHtml(item.name)}">源码 / 配置</button>` : '';
+  const delButton = item.kind === 'custom' ? `<button class="icon-button scraper-delete" type="button" data-scraper-delete="${escapeHtml(item.name)}" title="删除自定义刮削器" aria-label="删除 ${escapeHtml(item.name)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m-8 0 1 13h8l1-13m-7 4v5m4-5v5"/></svg></button>` : '';
+  const httpText = Number(status.http_status) > 0 ? `<span>HTTP ${escapeHtml(String(status.http_status))}</span>` : '';
+  const elapsedText = Number(status.elapsed_ms) > 0 ? `<span>${escapeHtml(String(status.elapsed_ms))} ms</span>` : '';
+  const checkedText = status.checked_at
+    ? `<span class="scraper-checked-at">${escapeHtml(String(status.checked_at).slice(5, 16).replace('T', ' '))}</span>` : '';
+  const meta = (httpText || elapsedText || checkedText)
+    ? `<div class="scraper-card-meta">${httpText}${elapsedText}${checkedText}</div>` : '';
+  return `<article class="scraper-card${item.enabled ? ' enabled' : ' disabled'}" data-scraper-card="${escapeHtml(item.name)}">
+    <div class="scraper-card-head">
+      <label class="switch-label" title="${item.enabled ? '停用' : '启用'} ${escapeHtml(item.display_name)}"><input type="checkbox" role="switch" data-scraper-toggle="${escapeHtml(item.name)}"${item.enabled ? ' checked' : ''}><span class="switch-track" aria-hidden="true"></span><span class="scraper-switch-text">${item.enabled ? '已启用' : '已停用'}</span></label>
+      ${scraperStatusDot(status)}${delButton}
+    </div>
+    <div class="scraper-card-title"><strong>${escapeHtml(item.display_name)}</strong><code>${escapeHtml(item.name)}</code></div>
+    <div class="scraper-card-badges"><span class="scraper-type-badge type-${escapeHtml(item.type)}">${escapeHtml(typeLabel)}</span><span class="badge">${escapeHtml(kindLabel)}</span>${setupHint}</div>
+    <p class="scraper-card-desc">${escapeHtml(item.description || '')}</p>
+    <p class="scraper-card-status" title="${escapeHtml(status.message || '')}">${escapeHtml(status.message || '尚未检测')}</p>
+    ${meta}
+    ${disabledNote}
+    <div class="scraper-card-actions">
+      <button class="button secondary small" type="button" data-scraper-edit="${escapeHtml(item.name)}">编辑信息</button>
+      ${editSource}
+      <button class="button secondary small" type="button" data-scraper-test="${escapeHtml(item.name)}">检测</button>
+      ${configured ? `<span class="scraper-config-dot" title="已填写 ${configured} 项配置">⚙ ${configured}</span>` : ''}
+    </div>
+  </article>`;
+}
+
+function scraperGridMarkup() {
+  const all = state.scrapers || [];
+  const filter = state.scraperFilter || 'all';
+  const search = String(state.scraperSearch || '').trim().toLowerCase();
+  const items = all.filter((item) => {
+    if (filter === 'enabled' && !item.enabled) return false;
+    if (filter === 'disabled' && item.enabled) return false;
+    if (['site', 'api', 'local'].includes(filter) && item.type !== filter) return false;
+    if (search && !(String(item.display_name).toLowerCase().includes(search) || String(item.name).toLowerCase().includes(search) || String(item.description || '').toLowerCase().includes(search))) return false;
+    return true;
+  });
+  const counts = { all: all.length, enabled: all.filter((i) => i.enabled).length, disabled: all.filter((i) => !i.enabled).length };
+  const filters = [['all', `全部 ${counts.all}`], ['enabled', `已启用 ${counts.enabled}`], ['disabled', `已停用 ${counts.disabled}`], ['site', '站点爬虫'], ['api', 'API'], ['local', '本地']]
+    .map(([key, label]) => `<button class="scraper-filter${filter === key ? ' active' : ''}" type="button" data-scraper-filter="${key}">${escapeHtml(label)}</button>`).join('');
+  const filtersHost = $('#scraper-filters');
+  if (filtersHost) filtersHost.innerHTML = `<div class="scraper-filter-row">${filters}<input id="scraper-search" class="scraper-search" type="search" placeholder="搜索名称或说明" value="${escapeHtml(state.scraperSearch || '')}" aria-label="搜索刮削器"></div>`;
+  const summary = $('#scraper-summary');
+  if (summary) summary.textContent = `共 ${counts.all} 个 · 已启用 ${counts.enabled}`;
+  if (!items.length) return '<p class="muted scraper-empty">没有符合条件的刮削器。</p>';
+  // 单一扁平网格：这里只负责「显示 + 连接状态」，具体用哪个在刮削预设里选
+  return `<div class="scraper-grid">${items.map(scraperCardMarkup).join('')}</div>`;
 }
 
 async function loadCrawlerConfig() {
   const host = $('#crawler-config-content');
   if (!host) return;
-  host.innerHTML = '<p class="muted">正在读取爬虫配置...</p>';
+  host.innerHTML = '<p class="muted">正在读取刮削器…</p>';
   try {
-    const result = await api('/api/crawler-config');
-    state.crawlerSources = result.crawlers || [];
-    state.disabledBuiltInCrawlers = result.disabled_built_ins || [];
-    host.innerHTML = crawlerCodeMarkup(state.crawlerSources);
-    if (state.crawlerSources[0]) loadCrawlerSource(state.crawlerSources[0].name);
+    const result = await api('/api/scrapers');
+    state.scrapers = result.scrapers || [];
+    state.crawlerSources = state.scrapers.filter((item) => item.enabled)
+      .map((item) => ({ name: item.name, display_name: item.display_name, kind: item.kind }));
+    state.disabledBuiltInCrawlers = state.scrapers.filter((item) => !item.enabled).map((item) => item.name);
+    host.innerHTML = scraperGridMarkup();
   } catch (error) { host.innerHTML = `<p class="form-error">${escapeHtml(error.message)}</p>`; }
 }
 
-function crawlerCodeMarkup(crawlers) {
-  const items = Array.isArray(crawlers) ? crawlers : [];
-  const selected = items[0] || null;
-  const disabled = (state.disabledBuiltInCrawlers || []).map((name) => `<div class="crawler-code-list-row"><span class="crawler-code-item disabled"><strong>${escapeHtml(name)}</strong><span>已移除</span></span><button class="icon-button" type="button" data-restore-built-in-crawler="${escapeHtml(name)}" title="恢复 ${escapeHtml(name)}" aria-label="恢复 ${escapeHtml(name)}">恢复</button></div>`).join('');
-  const deleteButton = (item) => `<button class="icon-button crawler-code-list-delete" type="button" ${item.kind === 'custom' ? `data-delete-custom-crawler="${escapeHtml(item.name)}"` : `data-disable-built-in-crawler="${escapeHtml(item.name)}"`} title="删除 ${escapeHtml(item.name)}" aria-label="删除 ${escapeHtml(item.name)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m-8 0 1 13h8l1-13m-7 4v5m4-5v5"/></svg></button>`;
-  return `<section class="crawler-code-editor"><div class="crawler-code-heading"><div><h3>爬虫代码</h3><p class="muted">选择爬虫后再读取代码；内置爬虫可移除并随时恢复。</p></div><button class="button secondary" type="button" id="add-custom-crawler">添加爬虫</button></div><div class="crawler-code-layout"><div id="crawler-code-list" class="crawler-code-list">${items.map((item, index) => `<div class="crawler-code-list-row"><button type="button" class="crawler-code-item${index ? '' : ' active'}" data-crawler-code-name="${escapeHtml(item.name)}"><strong>${escapeHtml(item.name)}</strong><span>${item.kind === 'custom' ? '自定义' : '内置'}</span></button>${deleteButton(item)}</div>`).join('') || '<p class="muted">没有可用爬虫。</p>'}${disabled ? `<div class="crawler-code-disabled"><p class="muted">已移除的内置爬虫</p>${disabled}</div>` : ''}</div><div id="crawler-code-detail" class="crawler-code-detail">${selected ? crawlerCodeDetail(selected) : ''}</div></div></section>`;
+function refreshScraperGrid() {
+  const host = $('#crawler-config-content');
+  if (host) host.innerHTML = scraperGridMarkup();
 }
 
-function crawlerCodeDetail(crawler, source = null) {
-  const editable = crawler.kind === 'custom';
-  if (source === null) return `<div class="crawler-code-detail-head"><strong>${escapeHtml(crawler.name)}</strong><span>${editable ? '自定义爬虫' : '内置爬虫（只读）'}</span></div><p class="muted">正在读取爬虫代码...</p>`;
-  return `<div class="crawler-code-detail-head"><strong>${escapeHtml(crawler.name)}</strong><span>${editable ? '自定义爬虫' : '内置爬虫（只读）'}</span></div><label class="config-field"><span class="config-field-name">爬虫名称</span><input id="crawler-code-name" value="${escapeHtml(crawler.name)}"${editable ? '' : ' disabled'}></label><label class="config-field"><span class="config-field-name">Python 代码</span><textarea id="crawler-code-source" class="code-editor" spellcheck="false"${editable ? '' : ' readonly'}>${escapeHtml(source)}</textarea></label>${editable ? '<div class="form-actions"><button class="button primary" type="button" id="save-custom-crawler">保存爬虫代码</button><span id="crawler-code-message" class="form-message"></span></div>' : ''}<section class="crawler-test-panel"><div><h4>爬虫测试</h4><p class="muted">使用当前网络与代理配置，单独抓取一次。</p></div><label class="config-field"><span class="config-field-name">测试输入</span><input id="crawler-test-input" maxlength="256" placeholder="例如 DANDYA-044"></label><div class="form-actions"><button class="button secondary" type="button" data-test-crawler="${escapeHtml(crawler.name)}">测试爬虫</button><span id="crawler-test-message" class="form-message"></span></div><div id="crawler-test-result" class="crawler-test-result hidden"><details open><summary>抓取结果</summary><pre id="crawler-test-data" class="crawler-test-output"></pre></details><details id="crawler-test-output-wrap"><summary>运行输出</summary><pre id="crawler-test-output" class="crawler-test-output"></pre></details></div></section>`;
+function scraperTestPanelMarkup(name) {
+  const item = scraperByName(name);
+  const display = item ? item.display_name : name;
+  const sample = (item && item.sample) || '';
+  const hint = item && item.type === 'api'
+    ? 'API 刮削器会真实请求远端接口，请确保已填好密钥。'
+    : '使用当前网络与代理配置，用这个刮削器自带的样本真实查询一次。';
+  const sampleNote = sample
+    ? `检测样本：<code>${escapeHtml(sample)}</code>`
+    : '这个刮削器尚未声明检测样本，只能做不联网的体检。';
+  return `<div class="scraper-test-head"><div><h3>检测 · ${escapeHtml(display)}</h3><p class="muted">${escapeHtml(hint)}</p><p class="muted">${sampleNote}</p></div><button class="icon-button" type="button" data-scraper-test-close aria-label="关闭检测面板">×</button></div>
+    <div class="scraper-test-controls"><label class="scraper-test-input-label">自定义查询（留空则用上面的样本）<input id="scraper-test-input" maxlength="256" placeholder="${escapeHtml(sample || '例如 SSIS-001 或影片标题')}"></label>
+    <button class="button secondary" type="button" data-scraper-run="${escapeHtml(name)}" data-mode="test"${sample ? '' : ' disabled'}>检测可用性</button>
+    <button class="button secondary" type="button" data-scraper-run="${escapeHtml(name)}" data-mode="check">仅体检（不联网）</button>
+    <span id="scraper-test-message" class="form-message"></span></div>
+    <div id="scraper-test-result" class="crawler-test-result hidden"><details open><summary>抓取结果</summary><pre id="scraper-test-data" class="crawler-test-output"></pre></details><details id="scraper-test-output-wrap"><summary>运行输出</summary><pre id="scraper-test-output" class="crawler-test-output"></pre></details></div>`;
 }
 
-async function loadCrawlerSource(name) {
-  const crawler = (state.crawlerSources || []).find((item) => item.name === name);
-  const detail = $('#crawler-code-detail');
-  if (!crawler || !detail) return;
-  state.activeCrawlerCodeName = name;
-  detail.innerHTML = crawlerCodeDetail(crawler);
+function openScraperTest(name) {
+  const panel = $('#scraper-test-panel');
+  if (!panel) return;
+  state.scraperActive = name;
+  panel.innerHTML = scraperTestPanelMarkup(name);
+  panel.classList.remove('hidden');
+  panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function scraperSettingsMarkup(item) {
+  const schema = item.settings_schema || [];
+  if (!schema.length) return '<p class="muted">这块积木没有额外配置项。</p>';
+  const fields = schema.map((field) => {
+    const value = (item.settings || {})[field.key] || '';
+    const isSecret = field.type === 'password';
+    return `<label class="scraper-setting-field"><span>${escapeHtml(field.label)}${field.required ? ' <em>*</em>' : ''}</span><input data-scraper-setting="${escapeHtml(field.key)}" type="${isSecret ? 'password' : 'text'}" value="${escapeHtml(value)}" placeholder="${escapeHtml(field.placeholder || '')}" autocomplete="off"><small class="muted">${escapeHtml(field.help || '')}</small></label>`;
+  }).join('');
+  return `<div class="scraper-settings-fields">${fields}</div>`;
+}
+
+function openScraperMeta(name) {
+  const item = scraperByName(name);
+  if (!item) return;
+  const dialog = $('#scraper-meta-dialog');
+  $('#scraper-meta-title').textContent = `编辑 · ${item.display_name}`;
+  $('#scraper-meta-message').textContent = '';
+  $('#scraper-meta-content').innerHTML = `<p class="muted">模块名 <code>${escapeHtml(item.name)}</code> 由引擎使用，不可修改。这里只改展示信息。</p>
+    <label>展示名称<input id="scraper-meta-name" maxlength="80" value="${escapeHtml(item.display_name)}"></label>
+    <label>说明<textarea id="scraper-meta-desc" rows="3" maxlength="500">${escapeHtml(item.description || '')}</textarea></label>
+    <label>主页 / 文档<input id="scraper-meta-home" maxlength="500" value="${escapeHtml(item.homepage || '')}"></label>
+    <div class="scraper-meta-divider"><h4>专项配置</h4>${scraperSettingsMarkup(item)}</div>
+    <input type="hidden" id="scraper-meta-target" value="${escapeHtml(item.name)}">`;
+  $('#scraper-meta-save').dataset.scraperMetaName = name;
+  dialog.showModal();
+}
+
+async function openScraperSource(name) {
+  const item = scraperByName(name);
+  const dialog = $('#scraper-source-dialog');
+  $('#scraper-source-title').textContent = `${item ? item.display_name : name} · 源码与配置`;
+  $('#scraper-source-message').textContent = '';
+  $('#scraper-source-content').innerHTML = '<p class="muted">正在读取源码…</p>' + (item ? scraperSettingsMarkup(item) : '');
+  $('#scraper-source-save').dataset.scraperSourceName = name;
+  const restore = $('#scraper-source-restore');
+  restore.dataset.scraperRestoreName = name;
+  restore.hidden = true;
+  dialog.showModal();
   try {
-    const source = await api(`/api/crawler-config/${encodeURIComponent(name)}`);
-    if (state.activeCrawlerCodeName === name) detail.innerHTML = crawlerCodeDetail(source, source.source || '');
+    const result = await api(`/api/scrapers/${encodeURIComponent(name)}/source`);
+    const editable = result.editable;
+    $('#scraper-source-content').innerHTML = `<label class="scraper-source-label">Python 源码${editable ? '' : '（内置只读）'}<textarea id="scraper-source-code" class="code-editor" spellcheck="false"${editable ? '' : ' readonly'}>${escapeHtml(result.source || '')}</textarea></label>
+      <div class="scraper-meta-divider"><h4>专项配置</h4>${scraperSettingsMarkup(item)}</div>`;
+    restore.hidden = !result.restorable;
+    $('#scraper-source-save').disabled = !editable;
+    state.scraperSourceEditable = editable;
   } catch (error) {
-    if (state.activeCrawlerCodeName === name) detail.innerHTML = `<p class="form-error">${escapeHtml(error.message)}</p>`;
+    $('#scraper-source-content').innerHTML = `<p class="form-error">${escapeHtml(error.message)}</p>`;
+    $('#scraper-source-save').disabled = true;
   }
 }
+
+function openScraperAdd() {
+  $('#scraper-add-name').value = '';
+  $('#scraper-add-display').value = '';
+  $('#scraper-add-message').textContent = '';
+  $('#scraper-add-dialog').showModal();
+}
+
+function collectScraperSettings(scopeSelector) {
+  const values = {};
+  document.querySelectorAll(`${scopeSelector} [data-scraper-setting]`).forEach((input) => {
+    values[input.dataset.scraperSetting] = input.value;
+  });
+  return values;
+}
+
+// 开关与搜索：委托给 document，避免卡片重渲染后丢失监听。
+document.addEventListener('change', async (event) => {
+  const toggle = event.target.closest('[data-scraper-toggle]');
+  if (!toggle) return;
+  const name = toggle.dataset.scraperToggle;
+  const enabled = toggle.checked;
+  const label = toggle.closest('.switch-label')?.querySelector('.scraper-switch-text');
+  toggle.disabled = true;
+  try {
+    const response = await api(`/api/scrapers/${encodeURIComponent(name)}/enable`, { method: 'POST', body: JSON.stringify({ enabled }) });
+    state.scrapers = response.scrapers || state.scrapers;
+    refreshScraperGrid();
+  } catch (error) {
+    toggle.checked = !enabled;
+    if (label) label.textContent = enabled ? '已停用' : '已启用';
+    showToast(error.message, 'error');
+  } finally { toggle.disabled = false; }
+});
+
+document.addEventListener('input', (event) => {
+  if (event.target.id === 'scraper-search') {
+    state.scraperSearch = event.target.value;
+    refreshScraperGrid();
+    const field = $('#scraper-search');
+    if (field) { field.focus(); field.setSelectionRange(field.value.length, field.value.length); }
+  }
+});
 
 const apiRequests = new Map();
 const taskResponses = new Map();
@@ -599,7 +890,25 @@ async function api(path, options = {}) {
       const response = await fetch(path, { credentials: 'include', ...requestOptions, signal: controller.signal, headers: { 'Content-Type': 'application/json', ...conditional, ...(options.headers || {}) } });
       if (response.status === 401) { location.href = MOBILE_APP ? '/login?mobile=1' : '/login'; throw new Error('登录已过期'); }
       if (response.status === 304 && cached) return cached.data;
-      const data = await response.json();
+      // 服务端崩溃时返回的是纯文本（如 "Internal Server Error"），
+      // 直接 response.json() 会抛出难懂的 "Unexpected token" 错误。
+      // 先读文本再解析；环境不提供 text() 时退回 json()。
+      let data = null;
+      if (typeof response.text === 'function') {
+        const raw = await response.text();
+        try {
+          data = raw ? JSON.parse(raw) : null;
+        } catch (_) {
+          data = null;
+        }
+        if (data === null) {
+          throw new Error(response.ok
+            ? '服务端返回了无法解析的内容，请刷新后重试'
+            : `服务端出错（HTTP ${response.status}）：请查看控制台日志`);
+        }
+      } else {
+        data = await response.json();
+      }
       if (!response.ok) throw new Error(formatApiError(data.detail, response.status));
       if (method === 'GET' && path.startsWith('/api/tasks?')) {
         taskResponses.set(path, { etag: response.headers.get('ETag'), data });
@@ -1564,8 +1873,13 @@ function editPreset(id) {
   $('#preset-content').value = preset.content || '';
   state.formValues = cloneValue(preset.form_values || {});
   state.presetMode = initialMode;
+  // 预设类型决定渲染哪些面板；已存在的预设类型不可改（避免把已有的库改坏）
+  state.presetKind = presetKindOf(preset);
+  state.presetKindLocked = true;
+  renderPresetKind();
+  renderPresetNavigation();
   renderConfigFields();
-  setPresetTab('scanner');
+  setPresetTab(formTabsFor(state.presetKind)[0].id);
   renderPresetMode();
   $('#delete-preset').disabled = id === 'default' || !!preset.redacted;
   $('#save-preset').disabled = !!preset.redacted;
@@ -1579,15 +1893,61 @@ function newPreset() {
   state.formValues = cloneValue(defaultPreset?.form_values || {});
   state.taskConcurrency = defaultPreset?.task_concurrency || 1;
   state.presetMode = 'form';
+  // 新建时先选类型：JAV 走完整 JavSP 流程，影视只保留扫描 + 刮削器
+  state.presetKind = 'jav';
+  state.presetKindLocked = false;
   $('#preset-editor-title').textContent = '新建预设';
   $('#preset-form').reset();
   $('#preset-id').value = '';
+  renderPresetKind();
+  renderPresetNavigation();
   renderConfigFields();
   setPresetTab('scanner');
   $('#preset-mode').value = 'form';
   renderPresetMode();
   $('#delete-preset').disabled = true;
   renderPresetList();
+}
+
+/** 预设类型选择器：新建时可选，编辑已有预设时锁定 */
+function renderPresetKind() {
+  const host = $('#preset-kind');
+  if (!host) return;
+  const locked = state.presetKindLocked;
+  host.innerHTML = PRESET_KINDS.map((kind) => {
+    const active = kind.key === state.presetKind;
+    return `<button class="preset-kind-option${active ? ' active' : ''}" type="button"
+      data-preset-kind="${kind.key}" aria-pressed="${active}"${locked ? ' disabled' : ''}>
+      <strong>${kind.label}</strong><span>${kind.description}</span></button>`;
+  }).join('') + (locked
+    ? '<p class="muted">预设类型创建后不可更改；如需另一类型，请新建一个预设。</p>'
+    : '');
+}
+
+/** 切换类型：影视预设的 form 只保留真正生效的字段 */
+function setPresetKind(kind) {
+  if (state.presetKindLocked) return;
+  if (!PRESET_KINDS.some((item) => item.key === kind)) return;
+  state.presetKind = kind;
+  if (kind === 'media') {
+    // 影视预设不需要 JavSP 的整理/裁剪/剧照设置，清掉避免误以为生效
+    const form = state.formValues || {};
+    const scanner = form.scanner || {};
+    const crawler = form.crawler || {};
+    state.formValues = {
+      scanner: {
+        ...(scanner.minimum_size !== undefined ? { minimum_size: scanner.minimum_size } : {}),
+        ...(scanner.ignore_folders !== undefined ? { ignore_folders: scanner.ignore_folders } : {}),
+        ...(scanner.extensions !== undefined ? { extensions: scanner.extensions } : {}),
+      },
+      crawler: { scrapers: Array.isArray(crawler.scrapers) ? crawler.scrapers : [] },
+      ...(form.network ? { network: form.network } : {}),
+    };
+  }
+  renderPresetKind();
+  renderPresetNavigation();
+  renderConfigFields();
+  setPresetTab(formTabsFor(kind)[0].id);
 }
 
 async function loadPresets() {
@@ -1608,6 +1968,8 @@ function presetPayload() {
     mode,
     content: mode === 'yaml' ? $('#preset-content').value : '',
     form: mode === 'form' ? readConfigFields() : {},
+    // 预设类型：决定刮削链路与设置面板；后端会据此裁剪无关字段
+    kind: state.presetKind || undefined,
     task_concurrency: Math.max(1, Math.min(32, Number($('#preset-task-concurrency')?.value) || state.taskConcurrency || 1))
   };
 }
@@ -1622,6 +1984,10 @@ async function savePreset() {
     state.editingPreset = saved.id;
     state.formValues = cloneValue(saved.form_values || state.formValues);
     state.taskConcurrency = saved.task_concurrency || state.taskConcurrency;
+    // 保存后类型固定，不能再切换（避免把已有媒体库的刮削路径改掉）
+    if (saved.kind) state.presetKind = saved.kind;
+    state.presetKindLocked = true;
+    renderPresetKind();
     renderConfigFields();
     message.textContent = '预设已保存';
     showToast(`预设“${saved.name}”已保存`, 'success');
@@ -2085,7 +2451,20 @@ $('#path-browser-choose')?.addEventListener('click', (event) => {
   $('#path-browser-dialog').close();
 });
 $('#preset-mode').addEventListener('change', setPresetMode);
-document.querySelectorAll('[data-preset-tab]').forEach((button) => button.addEventListener('click', () => setPresetTab(button.dataset.presetTab)));
+// 预设页签与类型按钮都是动态重建的，用事件委托绑定，避免重建后失效
+document.addEventListener('click', (event) => {
+  const kindButton = event.target.closest('[data-preset-kind]');
+  if (kindButton) {
+    event.preventDefault();
+    setPresetKind(kindButton.dataset.presetKind);
+    return;
+  }
+  const tabButton = event.target.closest('[data-preset-tab]');
+  if (tabButton) {
+    event.preventDefault();
+    setPresetTab(tabButton.dataset.presetTab);
+  }
+});
 $('#new-preset').addEventListener('click', newPreset);
 $('#save-preset').addEventListener('click', savePreset);
 $('#add-user').addEventListener('click', () => { state.editingUser = null; $('#user-dialog-title').textContent = '添加用户'; $('#user-form').reset(); $('#user-message').textContent = ''; $('#user-dialog').showModal(); });
@@ -3129,7 +3508,7 @@ function showView(view) {
   document.documentElement.removeAttribute('data-initial-view');
   document.querySelectorAll('.nav-item').forEach((button) => button.classList.toggle('active', button.dataset.view === view));
   document.querySelectorAll('.view').forEach((panel) => panel.classList.toggle('active', panel.dataset.panel === view));
-  const title = { overview: '概览', library: '媒体库', scrape: '手动刮削', 'ai-scrape': 'AI 刮削', 'auto-scrape': '自动刮削', downloads: '下载管理', 'crawler-config': '爬虫配置', presets: '刮削预设', settings: '系统设置' }[view] || '概览';
+  const title = { overview: '概览', library: '媒体库', scrape: '手动刮削', 'ai-scrape': 'AI 刮削', 'auto-scrape': '自动刮削', downloads: '下载管理', 'crawler-config': '刮削器管理', presets: '刮削预设', settings: '系统设置' }[view] || '概览';
   $('#section-title').textContent = title;
   $('#section-eyebrow').textContent = view === 'settings' || view === 'presets' || view === 'crawler-config' ? '配置' : '工作区';
   if (view === 'overview' || view === 'scrape') { state.tasks = []; state.tasksSignature = ''; if (view === 'scrape') ensureTaskFilters(); loadTasks(); }
@@ -3286,94 +3665,138 @@ document.addEventListener('click', async (event) => {
     }
     return;
   }
-  const crawlerCodeItem = event.target.closest('[data-crawler-code-name]');
-  if (crawlerCodeItem) {
-    document.querySelectorAll('[data-crawler-code-name]').forEach((item) => item.classList.toggle('active', item === crawlerCodeItem));
-    loadCrawlerSource(crawlerCodeItem.dataset.crawlerCodeName);
+  // ---- 刮削器（搭积木）管理 ----
+  const scraperFilter = event.target.closest('[data-scraper-filter]');
+  if (scraperFilter) {
+    state.scraperFilter = scraperFilter.dataset.scraperFilter;
+    refreshScraperGrid();
     return;
   }
-  if (event.target.closest('#add-custom-crawler')) {
-    const name = `custom_${Date.now()}`;
-    const crawler = { name, kind: 'custom', source: 'from javsp.datatype import MovieInfo\n\n\ndef parse_data(movie: MovieInfo):\n    # Populate movie fields here, or raise MovieNotFoundError.\n    raise NotImplementedError("Implement this crawler")\n' };
-    state.activeCrawlerCodeName = '';
-    $('#crawler-code-detail').innerHTML = crawlerCodeDetail(crawler, crawler.source);
-    document.querySelectorAll('[data-crawler-code-name]').forEach((item) => item.classList.remove('active'));
-    return;
-  }
-  if (event.target.closest('#save-custom-crawler')) {
-    const message = $('#crawler-code-message');
-    const nameInput = $('#crawler-code-name');
-    const name = nameInput.value.trim();
-    const originalName = state.activeCrawlerCodeName || '';
-    const existingNames = new Set([
-      ...(state.crawlerSources || []).map((crawler) => crawler.name),
-      ...(state.disabledBuiltInCrawlers || []),
-    ]);
-    if (name !== originalName && existingNames.has(name)) {
-      nameInput.setCustomValidity('爬虫名称已存在，请使用其他名称');
-      nameInput.reportValidity();
-      return;
-    }
-    nameInput.setCustomValidity('');
+  if (event.target.closest('#scraper-refresh')) { await loadCrawlerConfig(); return; }
+  if (event.target.closest('#scraper-add')) { openScraperAdd(); return; }
+  if (event.target.closest('#scraper-check-all')) {
+    const button = event.target.closest('#scraper-check-all');
+    const original = button.textContent;
+    button.disabled = true; button.textContent = '正在体检…';
+    const panel = $('#scraper-status-panel');
+    if (panel) { panel.classList.remove('hidden'); panel.innerHTML = '<p class="muted">正在逐块检查配置与模块…</p>'; }
     try {
-      const saved = await api('/api/crawler-config/custom', { method: 'PUT', body: JSON.stringify({ name, original_name: originalName || null, source: $('#crawler-code-source').value }) });
-      if (message) message.textContent = `已保存 ${saved.name}`;
-      await loadCrawlerConfig();
-    } catch (error) { if (message) message.textContent = error.message; }
+      const response = await api('/api/scrapers/check-all', { method: 'POST', body: JSON.stringify({}) });
+      state.scrapers = response.scrapers || state.scrapers;
+      const statuses = response.status || {};
+      const states = Object.values(statuses);
+      const bad = states.filter((item) => scraperStatusTone(item.state) !== 'ok');
+      const rows = Object.entries(statuses).map(([name, item]) => `<div class="scraper-status-row"><strong>${escapeHtml(scraperDisplayName(name))}</strong>${scraperStatusDot(item)}<span>${escapeHtml(item.message || '')}</span></div>`).join('');
+      if (panel) panel.innerHTML = `<div class="scraper-status-head"><h3>统一体检结果</h3><span class="muted">共 ${states.length} 块${bad.length ? `，${bad.length} 块需要处理` : '，全部就绪'}</span><button class="icon-button" type="button" data-scraper-status-close aria-label="关闭">×</button></div><div class="scraper-status-rows">${rows || '<p class="muted">没有可体检的刮削器。</p>'}</div>`;
+      refreshScraperGrid();
+    } catch (error) {
+      if (panel) panel.innerHTML = `<p class="form-error">${escapeHtml(error.message)}</p>`;
+    } finally { button.disabled = false; button.textContent = original; }
     return;
   }
-  const testCrawler = event.target.closest('[data-test-crawler]');
-  if (testCrawler) {
-    const input = $('#crawler-test-input');
-    const message = $('#crawler-test-message');
-    const result = $('#crawler-test-result');
-    const data = $('#crawler-test-data');
-    const output = $('#crawler-test-output');
-    const outputWrap = $('#crawler-test-output-wrap');
+  if (event.target.closest('[data-scraper-status-close]')) { $('#scraper-status-panel')?.classList.add('hidden'); return; }
+  const scraperEdit = event.target.closest('[data-scraper-edit]');
+  if (scraperEdit) { openScraperMeta(scraperEdit.dataset.scraperEdit); return; }
+  const scraperSource = event.target.closest('[data-scraper-source]');
+  if (scraperSource) { await openScraperSource(scraperSource.dataset.scraperSource); return; }
+  const scraperTest = event.target.closest('[data-scraper-test]');
+  if (scraperTest) { openScraperTest(scraperTest.dataset.scraperTest); return; }
+  if (event.target.closest('[data-scraper-test-close]')) { $('#scraper-test-panel')?.classList.add('hidden'); return; }
+  const scraperRun = event.target.closest('[data-scraper-run]');
+  if (scraperRun) {
+    const name = scraperRun.dataset.scraperRun;
+    const checkOnly = scraperRun.dataset.mode === 'check';
+    const input = $('#scraper-test-input');
+    const message = $('#scraper-test-message');
+    const result = $('#scraper-test-result');
+    const data = $('#scraper-test-data');
+    const output = $('#scraper-test-output');
+    const outputWrap = $('#scraper-test-output-wrap');
     const inputValue = input?.value.trim() || '';
-    if (!inputValue) {
-      if (message) message.textContent = '请输入测试输入';
-      input?.focus();
-      return;
-    }
-    const original = testCrawler.textContent;
-    testCrawler.disabled = true;
-    testCrawler.textContent = '正在测试';
+    const original = scraperRun.textContent;
+    scraperRun.disabled = true; scraperRun.textContent = '运行中…';
     if (message) { message.textContent = ''; message.classList.remove('form-error'); }
     if (result) result.classList.add('hidden');
     try {
-      const response = await api('/api/crawler-config/test', { method: 'POST', body: JSON.stringify({ name: testCrawler.dataset.testCrawler, input_value: inputValue }) });
-      if (message) { message.textContent = response.error ? `测试失败：${response.error}` : '测试完成'; message.classList.toggle('form-error', Boolean(response.error)); }
-      if (data) data.textContent = JSON.stringify(response.data || {}, null, 2);
-      if (output) output.textContent = response.output || '无额外输出';
-      if (outputWrap) outputWrap.classList.toggle('hidden', !response.output);
+      // 留空时后端会使用这块积木自己声明的检测样本
+      const response = await api(`/api/scrapers/${encodeURIComponent(name)}/test`, { method: 'POST', body: JSON.stringify({ input_value: inputValue, check_only: checkOnly }) });
+      const status = response.status || {};
+      if (message) {
+        message.textContent = `${scraperStatusLabel(status)}：${status.message || '完成'}`;
+        message.classList.toggle('form-error', scraperStatusTone(status.state) === 'bad');
+      }
+      const payload = response.result || {};
+      if (data) data.textContent = checkOnly ? JSON.stringify(payload, null, 2) : JSON.stringify(payload.data || {}, null, 2);
+      if (output) output.textContent = payload.output || (checkOnly ? '' : '无额外输出');
+      if (outputWrap) outputWrap.classList.toggle('hidden', !payload.output);
       if (result) result.classList.remove('hidden');
+      // 更新卡片上的状态徽标
+      const item = scraperByName(name);
+      if (item) { item.status = status; refreshScraperGrid(); }
     } catch (error) {
       if (message) { message.textContent = error.message; message.classList.add('form-error'); }
-    } finally {
-      testCrawler.disabled = false;
-      testCrawler.textContent = original;
-    }
+    } finally { scraperRun.disabled = false; scraperRun.textContent = original; }
     return;
   }
-  const deleteCustomCrawler = event.target.closest('[data-delete-custom-crawler]');
-  if (deleteCustomCrawler) {
-    const name = deleteCustomCrawler.dataset.deleteCustomCrawler;
-    confirmAction({ title: '删除自定义爬虫', text: `确定删除自定义爬虫“${name}”吗？已在预设中引用它的任务将无法加载该爬虫。`, confirmLabel: '删除爬虫', danger: true, run: async () => { await api(`/api/crawler-config/custom/${encodeURIComponent(name)}`, { method: 'DELETE' }); await loadCrawlerConfig(); } });
+  if (event.target.closest('#scraper-meta-save')) {
+    const name = event.target.closest('#scraper-meta-save').dataset.scraperMetaName;
+    const message = $('#scraper-meta-message');
+    try {
+      const meta = {
+        display_name: $('#scraper-meta-name').value.trim(),
+        description: $('#scraper-meta-desc').value.trim(),
+        homepage: $('#scraper-meta-home').value.trim(),
+      };
+      await api(`/api/scrapers/${encodeURIComponent(name)}/meta`, { method: 'PUT', body: JSON.stringify(meta) });
+      await api(`/api/scrapers/${encodeURIComponent(name)}/settings`, { method: 'PUT', body: JSON.stringify({ settings: collectScraperSettings('#scraper-meta-content') }) });
+      await loadCrawlerConfig();
+      $('#scraper-meta-dialog').close();
+    } catch (error) { if (message) message.textContent = error.message; }
     return;
   }
-  const disableBuiltInCrawler = event.target.closest('[data-disable-built-in-crawler]');
-  if (disableBuiltInCrawler) {
-    const name = disableBuiltInCrawler.dataset.disableBuiltInCrawler;
-    confirmAction({ title: '删除内置爬虫', text: `确定从可用爬虫中移除“${name}”吗？不会删除镜像文件，可随时恢复；已有预设和新任务也不会再使用它。`, confirmLabel: '删除爬虫', danger: true, run: async () => { await api(`/api/crawler-config/built-in/${encodeURIComponent(name)}`, { method: 'DELETE' }); await loadCrawlerConfig(); await loadCrawlerNames(); } });
+  if (event.target.closest('#scraper-source-save')) {
+    const name = event.target.closest('#scraper-source-save').dataset.scraperSourceName;
+    const message = $('#scraper-source-message');
+    try {
+      if (state.scraperSourceEditable) {
+        const code = $('#scraper-source-code')?.value || '';
+        await api(`/api/scrapers/${encodeURIComponent(name)}/source`, { method: 'PUT', body: JSON.stringify({ source: code }) });
+      }
+      await api(`/api/scrapers/${encodeURIComponent(name)}/settings`, { method: 'PUT', body: JSON.stringify({ settings: collectScraperSettings('#scraper-source-content') }) });
+      await loadCrawlerConfig();
+      $('#scraper-source-dialog').close();
+    } catch (error) { if (message) message.textContent = error.message; }
     return;
   }
-  const restoreBuiltInCrawler = event.target.closest('[data-restore-built-in-crawler]');
-  if (restoreBuiltInCrawler) {
-    const name = restoreBuiltInCrawler.dataset.restoreBuiltInCrawler;
-    await api(`/api/crawler-config/built-in/${encodeURIComponent(name)}/restore`, { method: 'POST' });
-    await loadCrawlerConfig();
-    await loadCrawlerNames();
+  if (event.target.closest('#scraper-source-restore')) {
+    const name = event.target.closest('#scraper-source-restore').dataset.scraperRestoreName;
+    try {
+      const response = await api(`/api/scrapers/${encodeURIComponent(name)}/restore`, { method: 'POST' });
+      const code = $('#scraper-source-code');
+      if (code) code.value = response.source || '';
+      const message = $('#scraper-source-message');
+      if (message) message.textContent = '已恢复随程序发布的原始代码，保存后生效';
+    } catch (error) { $('#scraper-source-message').textContent = error.message; }
+    return;
+  }
+  if (event.target.closest('#scraper-add-confirm')) {
+    const nameInput = $('#scraper-add-name');
+    const name = nameInput.value.trim();
+    const display = $('#scraper-add-display').value.trim();
+    const message = $('#scraper-add-message');
+    if (!/^[a-z][a-z0-9_]*$/.test(name)) { message.textContent = '名称格式不正确'; nameInput.focus(); return; }
+    try {
+      await api('/api/scrapers/custom', { method: 'POST', body: JSON.stringify({ name, display_name: display }) });
+      $('#scraper-add-dialog').close();
+      await loadCrawlerConfig();
+      await openScraperSource(name);
+    } catch (error) { message.textContent = error.message; }
+    return;
+  }
+  const scraperDelete = event.target.closest('[data-scraper-delete]');
+  if (scraperDelete) {
+    const name = scraperDelete.dataset.scraperDelete;
+    confirmAction({ title: '删除自定义积木', text: `确定删除“${scraperDisplayName(name)}”吗？其源码文件会被移除，已在预设中引用它的任务将无法加载。`, confirmLabel: '删除积木', danger: true, run: async () => { await api(`/api/scrapers/custom/${encodeURIComponent(name)}`, { method: 'DELETE' }); await loadCrawlerConfig(); } });
     return;
   }
   const closeButton = event.target.closest('[data-dialog-close]');
@@ -3667,38 +4090,61 @@ document.addEventListener('click', async (event) => {
     arrayRemove.parentElement.remove();
     return;
   }
+  // 预设里的刮削器：一份扁平的有序列表，整块重渲染以保持序号正确
+  const scraperSelectionHost = () => document.querySelector('[data-crawler-selection-control]');
+  function currentScraperList() {
+    return [...document.querySelectorAll('[data-crawler-value]')]
+      .map((tag) => String(tag.dataset.crawlerValue || '').trim()).filter(Boolean);
+  }
+  function rerenderScraperSelection(list) {
+    const host = scraperSelectionHost();
+    if (host) host.innerHTML = crawlerConfigTagsMarkup(list);
+  }
+  const crawlerPick = event.target.closest('[data-crawler-pick]');
+  if (crawlerPick) {
+    const name = resolveScraperName(crawlerPick.dataset.crawlerPick);
+    const list = currentScraperList();
+    if (name && !list.includes(name)) { list.push(name); rerenderScraperSelection(list); }
+    return;
+  }
   const crawlerAdd = event.target.closest('.crawler-add-button');
   if (crawlerAdd) {
-    const group = crawlerAdd.closest('.crawler-config-group');
-    const input = group?.querySelector('.crawler-add-input');
-    if (input && group) {
-      const name = input.value.trim().toLowerCase();
-      if (!/^[a-z][a-z0-9_]*$/.test(name)) { input.setCustomValidity('\u722c\u866b\u540d\u79f0\u53ea\u80fd\u4f7f\u7528\u5c0f\u5199\u5b57\u6bcd\u3001\u6570\u5b57\u548c\u4e0b\u5212\u7ebf\uff0c\u5e76\u4e14\u5fc5\u987b\u4ee5\u5b57\u6bcd\u5f00\u5934'); input.reportValidity(); return; }
-      const duplicate = [...group.querySelectorAll('[data-crawler-value]')].some((tag) => tag.dataset.crawlerValue === name);
-      if (duplicate) { input.setCustomValidity('\u8be5\u722c\u866b\u5df2\u6dfb\u52a0'); input.reportValidity(); return; }
+    const input = crawlerAdd.closest('.crawler-flat-add')?.querySelector('.crawler-add-input')
+      || crawlerAdd.closest('.crawler-add')?.querySelector('.crawler-add-input');
+    if (input) {
+      const name = resolveScraperName(input.value);
+      if (!name) { input.setCustomValidity('请选择已启用的刮削器，或输入有效的模块名'); input.reportValidity(); return; }
+      const list = currentScraperList();
+      if (list.includes(name)) { input.setCustomValidity('该刮削器已添加'); input.reportValidity(); return; }
       input.setCustomValidity('');
-      const tag = document.createElement('span');
-      tag.className = 'crawler-tag';
-      tag.dataset.crawlerValue = name;
-      tag.innerHTML = `<code>${escapeHtml(name)}</code><button class="crawler-tag-remove" type="button" data-remove-crawler-tag title="\u5220\u9664 ${escapeHtml(name)}" aria-label="\u5220\u9664 ${escapeHtml(name)}">\u00d7</button>`;
-      group.querySelector('.crawler-config-list')?.append(tag);
-      input.value = '';
+      list.push(name);
+      rerenderScraperSelection(list);
       return;
     }
-    const select = group?.querySelector('.crawler-add-select');
-    if (select?.value) { const row = document.createElement('div'); row.className = 'crawler-config-row'; row.innerHTML = `<select class="crawler-selection" data-group="${group.dataset.crawlerGroup}">${CRAWLER_IDS.map((id) => `<option value="${id}"${id === select.value ? ' selected' : ''}>${id}</option>`).join('')}</select><button class="button secondary crawler-move" type="button" data-direction="up">上移</button><button class="button secondary crawler-move" type="button" data-direction="down">下移</button><button class="button danger crawler-remove" type="button">删除</button>`; group.querySelector('.crawler-config-list').append(row); select.value = ''; }
   }
-  const crawlerRemove = event.target.closest('.crawler-remove');
-  if (crawlerRemove) { crawlerRemove.closest('.crawler-config-row')?.remove(); }
   const crawlerTagRemove = event.target.closest('button[data-remove-crawler-tag]');
   if (crawlerTagRemove?.parentElement?.matches('.crawler-tag')) {
     event.preventDefault();
     event.stopPropagation();
-    crawlerTagRemove.parentElement.remove();
+    const name = crawlerTagRemove.parentElement.dataset.crawlerValue;
+    const list = currentScraperList().filter((item) => item !== name);
+    rerenderScraperSelection(list);
     return;
   }
-  const crawlerMove = event.target.closest('.crawler-move');
-  if (crawlerMove) { const row = crawlerMove.closest('.crawler-config-row'); const list = row?.parentElement; if (row && list) { const sibling = crawlerMove.dataset.direction === 'up' ? row.previousElementSibling : row.nextElementSibling; if (sibling) crawlerMove.dataset.direction === 'up' ? list.insertBefore(row, sibling) : list.insertBefore(sibling, row); } }
+  // 扁平列表里用左右键调整顺序
+  const crawlerMove = event.target.closest('[data-crawler-move]');
+  if (crawlerMove) {
+    const name = crawlerMove.dataset.crawlerMoveName;
+    const direction = crawlerMove.dataset.crawlerMove;
+    const list = currentScraperList();
+    const index = list.indexOf(name);
+    const target = direction === 'up' ? index - 1 : index + 1;
+    if (index >= 0 && target >= 0 && target < list.length) {
+      [list[index], list[target]] = [list[target], list[index]];
+      rerenderScraperSelection(list);
+    }
+    return;
+  }
   const restoreFiles = event.target.closest('[data-restore-task-files]');
   if (restoreFiles) {
     const task = state.tasks.find((item) => item.id === restoreFiles.dataset.restoreTaskFiles);

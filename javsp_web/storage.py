@@ -113,6 +113,13 @@ def ensure_seed_data() -> None:
                     "updated_at": now_iso(),
                 }],
             )
+    # 把随程序发布的插件刮削器同步到 data/crawlers/，引擎即可按模块名导入。
+    # 放在锁外，避免插件文件 I/O 阻塞其它初始化。
+    try:
+        from .scrapers import ensure_plugin_files
+        ensure_plugin_files()
+    except Exception:  # noqa: BLE001 - 插件同步失败不应阻止服务启动
+        pass
 
 
 def get_update_settings() -> dict[str, Any]:
@@ -259,16 +266,30 @@ def read_config() -> str:
     return CONFIG_FILE.read_text(encoding="utf-8")
 
 
-def get_disabled_built_in_crawlers() -> set[str]:
+def read_crawler_settings() -> dict:
+    """读取刮削器设置（开关、配置、状态、展示信息覆盖）。"""
     with _lock:
-        settings = _read_json(CRAWLER_SETTINGS_FILE, {})
-        names = settings.get("disabled_built_ins", []) if isinstance(settings, dict) else []
-        return {str(name).strip() for name in names if str(name).strip()}
+        value = _read_json(CRAWLER_SETTINGS_FILE, {})
+        return value if isinstance(value, dict) else {}
+
+
+def write_crawler_settings(state: dict) -> None:
+    with _lock:
+        _write_json(CRAWLER_SETTINGS_FILE, state if isinstance(state, dict) else {})
+
+
+def get_disabled_built_in_crawlers() -> set[str]:
+    """兼容旧接口：返回所有被停用的内置爬虫名。"""
+    from .scrapers import disabled_names
+    return disabled_names()
 
 
 def save_disabled_built_in_crawlers(names: set[str]) -> None:
+    """兼容旧接口：只改 disabled_built_ins，保留其它积木设置字段。"""
     with _lock:
-        _write_json(CRAWLER_SETTINGS_FILE, {"disabled_built_ins": sorted(names)})
+        state = read_crawler_settings()
+        state["disabled_built_ins"] = sorted(str(item).strip() for item in names if str(item).strip())
+        _write_json(CRAWLER_SETTINGS_FILE, state)
 
 
 def write_config(content: str) -> None:

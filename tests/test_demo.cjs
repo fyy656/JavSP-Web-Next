@@ -59,6 +59,14 @@ test('media library demo exposes libraries, folders, statuses and manual editing
   assert.equal(byId['DEMO-004'].scrape_state, 'failed');
   assert.equal(byId['DEMO-005'].status, 'missing');
   assert.equal((await json(`/api/library/films?status=partial&library_id=${libraryId}`)).total, 1);
+  // 「待确认」影片在「全部影片」里可见（独立文件夹，不影响具体库的计数）
+  const allFilms = await json('/api/library/films?limit=50');
+  const pending = allFilms.items.find(item => item.dvdid === 'DEMO-006');
+  assert.ok(pending, '全部影片里应能看到待确认的示例');
+  assert.equal(pending.scrape_state, 'needs_choice');
+  const candidates = await json(`/api/library/films/${encodeURIComponent(pending.id)}/candidates`);
+  assert.equal(candidates.candidates.length, 3, '候选面板返回多条结果');
+  assert.equal(candidates.candidates[0].title, '星球大战');
   assert.equal((await json(`/api/library/films?query=DEMO-004&library_id=${libraryId}`)).items[0].status, 'failed');
 
   // 库内单个文件夹也能单独过滤
@@ -212,4 +220,28 @@ test('personal profile changes stay in the offline demo', async () => {
   const profile = await json('/api/profile', 'PUT', { display_name: '新名字', avatar_id: 'example' });
   assert.equal(profile.display_name, '新名字');
   assert.equal((await json('/api/profile')).avatar_id, 'example');
+});
+
+test('scraper building blocks can be toggled, configured and checked in the demo', async () => {
+  const { json } = demo();
+  const catalog = await json('/api/scrapers');
+  const names = catalog.scrapers.map(item => item.name);
+  assert.ok(names.includes('tmdb'), 'ships a TMDB API scraper example');
+  assert.ok(names.includes('local_json'), 'ships a local/offline scraper example');
+  const tmdb = catalog.scrapers.find(item => item.name === 'tmdb');
+  assert.equal(tmdb.type, 'api');
+  assert.equal(tmdb.enabled, false, 'plugins with required settings start disabled');
+  assert.ok(tmdb.settings_schema.some(field => field.key === 'api_key' && field.secret));
+
+  const enabled = await json('/api/scrapers/tmdb/enable', 'POST', { enabled: true });
+  assert.equal(enabled.scrapers.find(item => item.name === 'tmdb').enabled, true);
+  const configured = await json('/api/scrapers/tmdb/settings', 'PUT', { settings: { api_key: 'demo-key' } });
+  assert.equal(configured.settings.api_key, 'demo-key');
+  const source = await json('/api/scrapers/tmdb/source');
+  assert.equal(source.editable, true);
+  assert.match(source.source, /def parse_data/);
+  const checked = await json('/api/scrapers/check-all', 'POST', {});
+  assert.equal(checked.status.tmdb.state, 'ok');
+  const probe = await json('/api/scrapers/tmdb/test', 'POST', { input_value: 'DEMO-001', check_only: true });
+  assert.equal(probe.status.state, 'ok');
 });

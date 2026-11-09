@@ -116,7 +116,8 @@ def _ensure_schema(db) -> None:
         director TEXT NOT NULL DEFAULT '', runtime INTEGER NOT NULL DEFAULT 0,
         actress_text TEXT NOT NULL DEFAULT '',
         nfo_path TEXT NOT NULL DEFAULT '', nfo_mtime REAL NOT NULL DEFAULT 0,
-        cover_path TEXT NOT NULL DEFAULT '', fanart_count INTEGER NOT NULL DEFAULT 0,
+        cover_path TEXT NOT NULL DEFAULT '', fanart_path TEXT NOT NULL DEFAULT '',
+        fanart_count INTEGER NOT NULL DEFAULT 0,
         extrafanart_dir TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL DEFAULT 'unscraped', missing_fields TEXT NOT NULL DEFAULT '[]',
         scrape_state TEXT NOT NULL DEFAULT 'idle', last_task_id TEXT NOT NULL DEFAULT '',
@@ -212,7 +213,14 @@ def _ensure_film_series_columns(db) -> None:
     for name, ddl in (('kind', "TEXT NOT NULL DEFAULT 'movie'"),
                       ('parent_id', "TEXT NOT NULL DEFAULT ''"),
                       ('season', 'INTEGER NOT NULL DEFAULT 0'),
-                      ('episode', 'INTEGER NOT NULL DEFAULT 0')):
+                      ('episode', 'INTEGER NOT NULL DEFAULT 0'),
+                      # 普通电影的身份键：JAV 影片这两列为空，行为不变
+                      ('tmdb_id', "TEXT NOT NULL DEFAULT ''"),
+                      ('imdb_id', "TEXT NOT NULL DEFAULT ''"),
+                      # 标题来源：nfo / suggested（由文件名推测，仅供预填）/ manual
+                      ('title_source', "TEXT NOT NULL DEFAULT ''"),
+                      # 横版图（用户可视需要在媒体库里切换竖版/横版展示）
+                      ('fanart_path', "TEXT NOT NULL DEFAULT ''")):
         if name in columns:
             continue
         db.execute(f'ALTER TABLE films ADD COLUMN {name} {ddl}')
@@ -402,8 +410,19 @@ def _library_from_row(db, row: sqlite3.Row) -> dict:
         'scan_status': row['scan_status'], 'folders': folders,
         'film_count': sum(item['film_count'] for item in folders),
         'minimum_size': preset_scan_limits(row['preset_id'])[1],
+        'scrape_path': _library_scrape_path(row['preset_id']),
         'stats': _stats(db, library_id=row['id']),
     }
+
+
+def _library_scrape_path(preset_id: str) -> dict:
+    """媒体库的刮削路径 —— 由预设里选中的刮削器自动推导，用户无需声明。"""
+    try:
+        from . import scrapers
+        return scrapers.resolve_path(preset_id or 'default')
+    except Exception:  # noqa: BLE001 - 推导失败不应影响媒体库列表
+        return {'path': 'none', 'scrapers': [], 'label': '未知',
+                'description': '', 'warnings': ['无法推导刮削路径']}
 
 
 def list_libraries() -> list[dict]:
@@ -617,10 +636,19 @@ def _parse_nfo(path: Path) -> dict:
         return (element.text or '').strip() if element is not None else ''
 
     dvdid = ''
+    tmdb_id = ''
+    imdb_id = ''
     for item in root.findall('uniqueid'):
-        if (item.get('type') or '').lower() in ('num', 'dvdid') and (item.text or '').strip():
-            dvdid = item.text.strip()
-            break
+        kind = (item.get('type') or '').lower()
+        value = (item.text or '').strip()
+        if not value:
+            continue
+        if kind in ('num', 'dvdid') and not dvdid:
+            dvdid = value
+        elif kind == 'tmdb' and not tmdb_id:
+            tmdb_id = value
+        elif kind == 'imdb' and not imdb_id:
+            imdb_id = value
     actress = []
     for actor in root.findall('actor'):
         name = (actor.findtext('name') or '').strip()
@@ -630,7 +658,8 @@ def _parse_nfo(path: Path) -> dict:
     return {
         'title': text('title'), 'original_title': text('originaltitle'), 'plot': text('plot'),
         'release_date': text('premiered'), 'studio': text('studio'), 'publisher': text('publisher'),
-        'director': text('director'), 'dvdid': dvdid, 'actress': list(dict.fromkeys(actress)),
+        'director': text('director'), 'dvdid': dvdid, 'tmdb_id': tmdb_id, 'imdb_id': imdb_id,
+        'actress': list(dict.fromkeys(actress)),
         'runtime': int(runtime) if runtime.isdigit() else 0,
     }
 
@@ -645,19 +674,74 @@ def _find_image(directory: Path, stems: list[str], names: list[str]) -> str:
     return ''
 
 
+# 按 Emby / Jellyfin 官方命名规则区分的图片类型见 _find_cover / _find_fanart。
+# 规范来源：https://jellyfin.org/docs/general/server/media/movies/#metadata-images
+#   Primary  : poster / folder / cover / default / movie        （竖版海报）
+#   Backdrop : backdrop / fanart / background / art             （横版背景）
+#   Thumb    : landscape / thumb                                （横版缩略图）
+# 所有名字都可以纯用（poster.jpg）或作为视频名后缀（ABC-123-poster.jpg）。
+
+# 竖版主图（Primary）：后缀与纯名等价
+# 同一层内按这个顺序取第一个存在的
+_COVER_SUFFIXES = ('poster', 'cover', 'default', 'movie', 'folder')
+_COVER_BARE = ('poster', 'folder', 'cover', 'default')
+# 横版（Backdrop + Thumb）：后缀与纯名等价
+# fanart 排最前：它是 Emby 最常用的横版名，也最可能被第三方工具写入
+_FANART_SUFFIXES = ('fanart', 'backdrop', 'background', 'art', 'landscape', 'thumb')
+_FANART_BARE = ('fanart', 'backdrop', 'background', 'landscape')
+
+
+def _first_image(basenames: list[str]) -> str:
+    """按顺序找第一个存在的图片文件（basenames 不含扩展名）。"""
+    for base in basenames:
+        for extension in IMAGE_EXTENSIONS:
+            candidate = Path(base + extension)
+            if candidate.is_file():
+                return str(candidate)
+    return ''
+
+
 def _find_cover(directory: Path, stem: str) -> str:
-    return (_find_image(directory, ['poster', f'{stem}-poster', 'folder', 'cover'], ['poster'])
-            or _find_image(directory, [stem], [f'{stem}-poster']))
+    """竖版海报（Primary）。
+
+    顺序分三层，靠前的层整体优先：
+      1. 与视频同名的图片（`{stem}.jpg`）—— Emby 最精确的主图约定
+      2. Primary 纯名（`poster` / `folder` / `cover` / `default`）
+      3. `{stem}` + Primary 后缀（`-poster` / `-cover` / `-default` / `-movie` / `-folder`）
+    """
+    # 1) 与视频同名的图片
+    for extension in IMAGE_EXTENSIONS:
+        candidate = directory / f'{stem}{extension}'
+        if candidate.is_file():
+            return str(candidate)
+    # 2) 纯名主图
+    found = _first_image([str(directory / name) for name in _COVER_BARE])
+    if found:
+        return found
+    # 3) 视频名 + Primary 后缀
+    return _first_image([str(directory / f'{stem}-{suffix}') for suffix in _COVER_SUFFIXES])
 
 
 def _find_fanart(directory: Path, stem: str) -> tuple[str, int]:
-    candidates = ['fanart', f'{stem}-fanart', 'backdrop', f'{stem}-backdrop']
-    for name in candidates:
-        for extension in IMAGE_EXTENSIONS:
-            if (directory / f'{name}{extension}').is_file():
-                count = len([item for item in directory.iterdir() if item.is_file()
-                             and item.stem.casefold().startswith('fanart') and item.suffix.lower() in IMAGE_EXTENSIONS])
-                return str(directory / f'{name}{extension}'), max(1, count)
+    """横版图（Backdrop / Thumb）。
+
+    只认 Emby 的横版命名，**不把 `-poster` 当横版**：
+    `ABC-123-poster.jpg` 在 Emby 里是竖版 Primary，误当横版会显示错图。
+
+    顺序分三层，靠前的层整体优先：
+      1. Backdrop 后缀（`-fanart` / `-backdrop` / `-background` / `-art`）
+      2. Backdrop 纯名（`fanart` / `backdrop` / `background`）
+      3. Thumb 类（`-landscape` / `-thumb` / `landscape`）—— 兜底，非 Backdrop
+    """
+    tiers = [
+        [f'{stem}-{s}' for s in ('fanart', 'backdrop', 'background', 'art')],
+        ['fanart', 'backdrop', 'background', 'landscape'],
+        [f'{stem}-landscape', f'{stem}-thumb', 'thumb'],
+    ]
+    for tier in tiers:
+        found = _first_image([str(directory / name) for name in tier])
+        if found:
+            return found, 1
     return '', 0
 
 
@@ -672,24 +756,90 @@ def _find_extrafanart(directory: Path) -> str:
 
 
 def _guess_dvdid(path: Path) -> str:
+    """从文件名识别番号；文件名没有时，再看目录名是否**整体就是一个番号**。
+
+    绝不把完整路径交给引擎：引擎会扫描整条路径，媒体库路径里带 `-数字`
+    （例如 `media-api-179`、`D:\\movies-2024`）时会把目录名当成番号，
+    导致整库影片都被误判成同一部片。
+    """
     try:
         if str(VENDOR_DIR) not in sys.path:
             sys.path.insert(0, str(VENDOR_DIR))
         from javsp.avid import get_id
-        return str(get_id(str(path)) or '').strip().upper()
-    except Exception:
-        match = re.search(r'(?i)\b(FC2)[-_ ]?(?:PPV[-_ ]?)?(\d{5,7})\b', path.name)
-        if match:
-            return f'FC2-{match.group(2)}'
-        match = re.search(r'(?i)\b([A-Z]{2,10})[-_ ](\d{2,8})\b', path.name)
-        return f'{match.group(1).upper()}-{match.group(2)}' if match else ''
+    except Exception:  # noqa: BLE001 - 引擎不可用时走兜底正则
+        get_id = None
+
+    def _lookup(text: str) -> str:
+        if not text:
+            return ''
+        try:
+            if get_id is not None:
+                return str(get_id(text) or '').strip().upper()
+        except Exception:  # noqa: BLE001
+            pass
+        return ''
+
+    # 1) 文件名优先
+    found = _lookup(path.stem)
+    if found:
+        return found
+
+    # 2) 目录名：只有「目录名整体就是一个番号」时才采用，
+    #    避免 media-api-179 / movies-2024 这类路径片段被误判。
+    #    番号惯例是全大写（SSIS-001），小写目录名一律不算。
+    parent = path.parent.name
+    if parent:
+        whole = re.fullmatch(r'\s*([A-Z]{2,10})[-_ ](\d{2,8})\s*', parent)
+        if whole:
+            return f'{whole.group(1)}-{whole.group(2)}'
+
+    # 3) 兜底：严格匹配文件名里的番号形态
+    stem = path.stem
+    match = re.search(r'(?i)(?<![a-z0-9])(FC2)[-_ ]?(?:PPV[-_ ]?)?(\d{5,7})(?![0-9])', stem)
+    if match:
+        return f'FC2-{match.group(2)}'
+    match = re.search(r'(?<![A-Za-z0-9])([A-Za-z]{2,10})[-_ ](\d{2,8})(?![0-9])', stem)
+    return f'{match.group(1).upper()}-{match.group(2)}' if match else ''
+
+
+def _guess_title(directory: Path, video: Path) -> str:
+    """没有 NFO 时，从目录名/文件名推导一个可读标题（仅用于展示）。"""
+    try:
+        from . import scrape_plan
+        title, _ = scrape_plan.extract_title(None, directory, video)
+        return title
+    except Exception:  # noqa: BLE001 - 推导失败就不要标题
+        return ''
+
+
+def _preset_needs_code(preset_id: str) -> bool:
+    """这个预设是否只按番号刮削（jav 路径）。
+
+    标题路径（电影/剧集）不要求番号：缺失列表里不能出现「缺番号」，
+    否则界面会一直提示「缺少：番号」，而这类影片本来就没有番号。
+    """
+    try:
+        from . import scrapers
+        return scrapers.resolve_path(preset_id or 'default')['path'] == 'jav'
+    except Exception:  # noqa: BLE001 - 推导失败时按旧行为处理
+        return True
 
 
 def _status_for(dvdid: str, title: str, cover: str, has_nfo: bool, nfo_error: str,
-                actress: list[str], studio: str, release_date: str) -> tuple[str, list[str]]:
+                actress: list[str], studio: str, release_date: str,
+                *, needs_code: bool = True, external_id: str = '') -> tuple[str, list[str]]:
+    """计算影片资料完整度。
+
+    needs_code=False 表示这是标题路径（普通电影/剧集）：没有番号是正常的，
+    不能把「缺番号」当成缺失项，也不能因此判成不完整。
+    """
     missing = []
-    if not dvdid:
-        missing.append('dvdid')
+    if needs_code:
+        if not dvdid:
+            missing.append('dvdid')
+    elif not external_id:
+        # 标题路径：没有 tmdb/imdb id 才算缺身份
+        missing.append('external_id')
     if not title:
         missing.append('title')
     if not cover:
@@ -702,14 +852,16 @@ def _status_for(dvdid: str, title: str, cover: str, has_nfo: bool, nfo_error: st
         missing.append('release_date')
     if nfo_error:
         return 'conflict', missing
-    if dvdid and title and cover:
+    identity = dvdid if needs_code else external_id
+    if identity and title and cover:
         return 'complete', missing
-    if has_nfo or dvdid or title or cover:
+    if has_nfo or identity or title or cover:
         return 'partial', missing
     return 'unscraped', missing
 
 
-def _record_for_files(root: dict, directory: Path, files: list[Path], single_group: bool) -> dict:
+def _record_for_files(root: dict, directory: Path, files: list[Path], single_group: bool,
+                      preset_id: str | None = None) -> dict:
     files = sorted(files, key=lambda item: str(item).casefold())
     video = files[0]
     stem = _part_key(video.stem)
@@ -730,7 +882,7 @@ def _record_for_files(root: dict, directory: Path, files: list[Path], single_gro
         if score > best_score:
             best_score, metadata, nfo_path = score, parsed, str(candidate)
     cover = _find_cover(directory, video.stem)
-    _, fanart_count = _find_fanart(directory, video.stem)
+    fanart_path, fanart_count = _find_fanart(directory, video.stem)
     dvdid = str(metadata.get('dvdid') or '')
     source = 'nfo' if dvdid else ''
     if not dvdid:
@@ -738,8 +890,21 @@ def _record_for_files(root: dict, directory: Path, files: list[Path], single_gro
         source = 'filename' if dvdid else ''
     title = str(metadata.get('title') or '')
     actress = metadata.get('actress') or []
-    status, missing = _status_for(dvdid, title, cover, bool(nfo_path), nfo_error,
-                                  actress, str(metadata.get('studio') or ''), str(metadata.get('release_date') or ''))
+    tmdb_id = str(metadata.get('tmdb_id') or '')
+    imdb_id = str(metadata.get('imdb_id') or '')
+    needs_code = _preset_needs_code(preset_id or root.get('preset_id') or 'default')
+    title_source = 'nfo' if title else ''
+    if not needs_code and not title:
+        # 标题路径且 NFO 里没有标题：用清洗过的文件名/目录名做**预填建议**。
+        # 这不是「自动刮削」，只是让资料页有内容可看、可改；
+        # 真正刮削仍要用户点按钮，且用户改过之后以用户输入为准。
+        title = _guess_title(directory, video)
+        title_source = 'suggested' if title else ''
+    status, missing = _status_for(
+        dvdid, title, cover, bool(nfo_path), nfo_error,
+        actress, str(metadata.get('studio') or ''), str(metadata.get('release_date') or ''),
+        needs_code=needs_code,
+        external_id=tmdb_id or imdb_id)
     mtime = 0.0
     size = 0
     for item in files:
@@ -757,13 +922,16 @@ def _record_for_files(root: dict, directory: Path, files: list[Path], single_gro
         'size_bytes': size,
         'mtime': mtime,
         'dvdid': dvdid, 'dvdid_source': source,
+        'tmdb_id': tmdb_id,
+        'imdb_id': imdb_id,
+        'title_source': title_source,
         'title': title, 'original_title': str(metadata.get('original_title') or ''),
         'plot': str(metadata.get('plot') or ''), 'release_date': str(metadata.get('release_date') or ''),
         'studio': str(metadata.get('studio') or ''), 'publisher': str(metadata.get('publisher') or ''),
         'director': str(metadata.get('director') or ''), 'runtime': int(metadata.get('runtime') or 0),
         'actress': actress, 'actress_text': '、'.join(actress),
         'nfo_path': nfo_path, 'nfo_mtime': nfo_mtime,
-        'cover_path': cover, 'fanart_count': fanart_count, 'extrafanart_dir': _find_extrafanart(directory),
+        'cover_path': cover, 'fanart_path': fanart_path, 'fanart_count': fanart_count, 'extrafanart_dir': _find_extrafanart(directory),
         'status': status, 'missing_fields': missing, 'nfo_error': nfo_error,
     }
 
@@ -800,6 +968,8 @@ def _series_record(root: dict, series_dir: Path, entries: list[dict]) -> dict:
         'files': [str(entry['video']) for entry in entries],
         'size_bytes': size, 'mtime': mtime,
         'dvdid': '', 'dvdid_source': '',
+        'tmdb_id': str(meta.get('tmdb_id') or ''),
+        'imdb_id': str(meta.get('imdb_id') or ''),
         'title': title,
         'original_title': str(meta.get('original_title') or ''),
         'plot': str(meta.get('plot') or ''),
@@ -810,6 +980,7 @@ def _series_record(root: dict, series_dir: Path, entries: list[dict]) -> dict:
         'nfo_path': str(show_nfo) if meta else '',
         'nfo_mtime': show_nfo.stat().st_mtime if meta and show_nfo.exists() else 0,
         'cover_path': cover,
+        'fanart_path': str(series_scan.find_fanart(series_dir) or ''),
         'fanart_count': 1 if series_scan.find_fanart(series_dir) else 0,
         'extrafanart_dir': '',
         'status': status, 'missing_fields': [], 'nfo_error': '',
@@ -913,6 +1084,7 @@ def _write_film(db, record: dict, existing: sqlite3.Row | None, preserve_manual:
         # NFO 被 Emby/Jellyfin 改写成只剩标题的 stub 时，别让一次重扫把已经刮好的资料冲掉
         if kind == 'movie' and not record.get('title') and existing['title']:
             record['title'] = existing['title']
+            record['title_source'] = existing['title_source'] if 'title_source' in existing.keys() else ''
             for field in ('original_title', 'plot', 'release_date', 'studio', 'publisher', 'director'):
                 if not record.get(field):
                     record[field] = existing[field]
@@ -927,14 +1099,30 @@ def _write_film(db, record: dict, existing: sqlite3.Row | None, preserve_manual:
             record['status'], record['missing_fields'] = _status_for(
                 record.get('dvdid') or '', record.get('title') or '', record.get('cover_path') or '',
                 bool(record.get('nfo_path')), '', record.get('actress') or [],
-                str(record.get('studio') or ''), str(record.get('release_date') or ''))
-        record['scrape_state'] = existing['scrape_state'] if existing['scrape_state'] in ('queued', 'running') else (
-            'failed' if existing['scrape_state'] == 'failed' and record['status'] != 'complete' else 'idle')
+                str(record.get('studio') or ''), str(record.get('release_date') or ''),
+                needs_code=_preset_needs_code(''),
+                external_id=str(record.get('tmdb_id') or record.get('imdb_id') or ''))
+        # 用户手动改过的标题优先于文件名推测值：重扫时推测值不能覆盖用户输入
+        existing_source = existing['title_source'] if 'title_source' in existing.keys() else ''
+        if existing_source in ('manual', 'nfo') and record.get('title_source') == 'suggested':
+            record['title'] = existing['title']
+            record['title_source'] = existing_source
+        # 待确认（needs_choice）要跨扫描保留，否则重新扫描后用户的选择提示就丢了
+        prior = existing['scrape_state']
+        if prior in ('queued', 'running', 'needs_choice'):
+            record['scrape_state'] = prior
+        else:
+            record['scrape_state'] = (
+                'failed' if prior == 'failed' and record['status'] != 'complete' else 'idle')
         record['last_task_id'] = existing['last_task_id']
         record['last_error'] = existing['last_error']
     record.setdefault('scrape_state', 'idle')
     record.setdefault('last_task_id', '')
     record.setdefault('last_error', '')
+    record.setdefault('tmdb_id', '')
+    record.setdefault('imdb_id', '')
+    record.setdefault('title_source', '')
+    record.setdefault('fanart_path', '')
     record['kind'] = kind
     record.setdefault('parent_id', '')
     record.setdefault('season', 0)
@@ -943,25 +1131,26 @@ def _write_film(db, record: dict, existing: sqlite3.Row | None, preserve_manual:
     record['updated_at'] = now_iso()
     changed = existing is None or any(existing[key] != record.get(key) for key in (
         'video_path', 'dvdid', 'title', 'status', 'cover_path', 'nfo_path', 'nfo_mtime', 'mtime',
-        'kind', 'parent_id', 'season', 'episode'))
+        'kind', 'parent_id', 'season', 'episode', 'tmdb_id', 'imdb_id', 'title_source'))
     db.execute("""INSERT INTO films(id,root_id,kind,parent_id,season,episode,dir_path,video_path,files,
-        size_bytes,mtime,dvdid,dvdid_source,
+        size_bytes,mtime,dvdid,dvdid_source,tmdb_id,imdb_id,title_source,
         title,original_title,plot,release_date,studio,publisher,director,runtime,actress_text,nfo_path,nfo_mtime,
-        cover_path,fanart_count,extrafanart_dir,status,missing_fields,scrape_state,last_task_id,last_error,detached,updated_at)
+        cover_path,fanart_path,fanart_count,extrafanart_dir,status,missing_fields,scrape_state,last_task_id,last_error,detached,updated_at)
         VALUES(:id,:root_id,:kind,:parent_id,:season,:episode,:dir_path,:video_path,:files,
-        :size_bytes,:mtime,:dvdid,:dvdid_source,:title,
+        :size_bytes,:mtime,:dvdid,:dvdid_source,:tmdb_id,:imdb_id,:title_source,:title,
         :original_title,:plot,:release_date,:studio,:publisher,:director,:runtime,:actress_text,:nfo_path,
-        :nfo_mtime,:cover_path,:fanart_count,:extrafanart_dir,:status,:missing_fields,:scrape_state,
+        :nfo_mtime,:cover_path,:fanart_path,:fanart_count,:extrafanart_dir,:status,:missing_fields,:scrape_state,
         :last_task_id,:last_error,:detached,:updated_at)
         ON CONFLICT(id) DO UPDATE SET root_id=excluded.root_id,kind=excluded.kind,
         parent_id=excluded.parent_id,season=excluded.season,episode=excluded.episode,
         dir_path=excluded.dir_path,
         video_path=excluded.video_path,files=excluded.files,size_bytes=excluded.size_bytes,mtime=excluded.mtime,
-        dvdid=excluded.dvdid,dvdid_source=excluded.dvdid_source,title=excluded.title,
+        dvdid=excluded.dvdid,dvdid_source=excluded.dvdid_source,
+        tmdb_id=excluded.tmdb_id,imdb_id=excluded.imdb_id,title_source=excluded.title_source,title=excluded.title,
         original_title=excluded.original_title,plot=excluded.plot,release_date=excluded.release_date,
         studio=excluded.studio,publisher=excluded.publisher,director=excluded.director,runtime=excluded.runtime,
         actress_text=excluded.actress_text,nfo_path=excluded.nfo_path,nfo_mtime=excluded.nfo_mtime,
-        cover_path=excluded.cover_path,fanart_count=excluded.fanart_count,extrafanart_dir=excluded.extrafanart_dir,
+        cover_path=excluded.cover_path,fanart_path=excluded.fanart_path,fanart_count=excluded.fanart_count,extrafanart_dir=excluded.extrafanart_dir,
         status=excluded.status,missing_fields=excluded.missing_fields,scrape_state=excluded.scrape_state,
         last_task_id=excluded.last_task_id,last_error=excluded.last_error,detached=excluded.detached,
         updated_at=excluded.updated_at""",
@@ -1117,7 +1306,8 @@ def _run_scan(scan: dict, library: dict) -> None:
                     skipped += root_skipped
                     records = [
                         _record_for_files(root, Path(directory), files,
-                                          sum(1 for key in groups if key[0] == directory) == 1)
+                                          sum(1 for key in groups if key[0] == directory) == 1,
+                                          preset_id=library.get('preset_id') or 'default')
                         for (directory, _), files in groups.items()
                     ]
                 seen = set()
@@ -1213,6 +1403,8 @@ STATUS_FILTERS = {
     'failed': "scrape_state='failed'",
     'scraping': "scrape_state IN ('queued','running')",
     'missing': "status='missing'",
+    # 标题路径搜到多条结果，等用户确认选哪一部
+    'choice': "scrape_state='needs_choice'",
 }
 
 
@@ -1410,8 +1602,13 @@ def _refresh_film(film_id: str, preserve_manual: bool = True) -> None:
             db.execute("UPDATE films SET status='missing',updated_at=? WHERE id=?", (now_iso(), film_id))
             return
         single_group = len({_part_key(item.stem).casefold() for item in files}) == 1
+        # 用媒体库的预设判断是否需要番号（roots.preset_id 是历史遗留字段，不可信）
+        library_row = db.execute(
+            'SELECT l.preset_id FROM libraries l JOIN library_roots lr ON lr.library_id=l.id '
+            'WHERE lr.root_id=? ORDER BY l.created_at LIMIT 1', (row['root_id'],)).fetchone()
+        preset_id = (library_row['preset_id'] if library_row else '') or 'default'
         record = _record_for_files({**dict(root), 'recursive': bool(root['recursive'])},
-                                   Path(row['dir_path']), files, single_group)
+                                   Path(row['dir_path']), files, single_group, preset_id=preset_id)
         record['id'] = film_id
         existing = db.execute('SELECT * FROM films WHERE id=?', (film_id,)).fetchone()
         # 刷新时保持原有的“已整理”标记：文件不在库目录是正常的
@@ -1422,16 +1619,24 @@ def _refresh_film(film_id: str, preserve_manual: bool = True) -> None:
 def _reconcile(film_id: str) -> None:
     from . import task_store
     with connection() as db:
-        row = db.execute('SELECT scrape_state,last_task_id FROM films WHERE id=?', (film_id,)).fetchone()
-    if not row or row['scrape_state'] not in ('queued', 'running') or not row['last_task_id']:
+        row = db.execute('SELECT scrape_state,last_task_id,kind FROM films WHERE id=?', (film_id,)).fetchone()
+    if not row or row['scrape_state'] not in ('queued', 'running', 'needs_choice') or not row['last_task_id']:
         return
     state = task_store.statuses([row['last_task_id']]).get(row['last_task_id'])
     if state in ('queued', 'running'):
         return
     if state == 'succeeded':
-        _refresh_film(film_id)
+        # 剧集绝对不能走电影刷新：_record_for_files 生成的新记录 kind='movie'，
+        # 会把整部剧静默降级成一部电影。
+        if row['kind'] not in ('series', 'episode'):
+            _refresh_film(film_id)
         with connection() as db:
             db.execute("UPDATE films SET scrape_state='idle',last_error='',updated_at=? WHERE id=?",
+                       (now_iso(), film_id))
+    elif state == 'needs_choice':
+        # 任务停在「等你确认选哪一部」：不要把它当成已结束
+        with connection() as db:
+            db.execute("UPDATE films SET scrape_state='needs_choice',last_error='',updated_at=? WHERE id=?",
                        (now_iso(), film_id))
     elif state in ('failed', 'cancelled'):
         from . import task_store as store
@@ -1548,15 +1753,161 @@ def _fill_from_task_metadata(film_id: str, task: dict) -> bool:
     return True
 
 
+def apply_native_result(film_id: str, task: dict) -> bool:
+    """把标题路径刮削结果写入影片与 NFO（媒体库以磁盘为真源）。
+
+    JAV 路径由引擎自己写 NFO；标题路径不经过引擎，所以在这里补上，
+    并沿用同一套 `_write_nfo`，保证两条路径产出的 NFO 结构一致。
+    """
+    data = task.get('scraped_data') or {}
+    if not isinstance(data, dict) or not data:
+        return False
+    film = get_film(film_id, reconcile=False)
+    if not film:
+        return False
+
+    def first(*keys: str) -> str:
+        for key in keys:
+            value = data.get(key)
+            if value not in (None, '', [], {}):
+                return str(value).strip()
+        return ''
+
+    actress = [str(item).strip() for item in (data.get('actress') or []) if str(item).strip()]
+    values = {
+        # 标题路径不产生番号；保持原值（用户可能手填过）
+        'dvdid': film.get('dvdid') or '',
+        'tmdb_id': first('tmdb_id') or film.get('tmdb_id') or '',
+        'imdb_id': first('imdb_id') or film.get('imdb_id') or '',
+        'title': first('title') or film.get('title') or '',
+        'original_title': first('ori_title') or film.get('original_title') or '',
+        'plot': first('plot') or film.get('plot') or '',
+        'release_date': first('publish_date') or film.get('release_date') or '',
+        'studio': first('producer') or film.get('studio') or '',
+        'publisher': first('publisher') or film.get('publisher') or '',
+        'director': first('director') or film.get('director') or '',
+        'runtime': int(data.get('duration') or film.get('runtime') or 0),
+        'actress': actress or (film.get('actress') or []),
+    }
+    target = _nfo_target(film)
+    expected = target.stat().st_mtime if target.is_file() else None
+    try:
+        _write_nfo(film, values, expected)
+    except (OSError, ValueError, ET.ParseError):
+        target = None  # NFO 写不进去也要把索引更新到最新
+    # 图片：竖版海报（cover）+ 横版背景（big_cover/backdrop）分别落盘，让媒体库和 Emby 都能用
+    artwork = [('cover', first('cover')), ('fanart', first('big_cover') or first('backdrop'))]
+    for kind, url in artwork:
+        if not str(url or '').startswith(('http://', 'https://')):
+            continue
+        saved = _download_artwork(film, str(url), kind)
+        if not saved:
+            # 图片域名可能被墙或限流；记下来但不算刮削失败，用户可换图片镜像
+            try:
+                from . import oplog
+                label = '横版图' if kind == 'fanart' else '封面'
+                oplog.get('scrape').warning(
+                    '%s下载失败（可在刮削器设置里更换图片地址）: %s', label, str(url)[:120])
+            except Exception:  # noqa: BLE001
+                pass
+    _refresh_after_native(film_id)
+    return True
+
+
+def _refresh_after_native(film_id: str) -> None:
+    """标题路径刮完后刷新索引：剧集走剧集刷新，电影走影片刷新。
+
+    剧集的 kind 必须保住：一旦误走 `_refresh_film`（电影逻辑），
+    `_record_for_files` 生成的新记录 kind='movie'，会把整部剧降级成一部电影。
+    """
+    film = get_film(film_id, reconcile=False)
+    if film and film.get('kind') == 'series':
+        refresh_series(film_id)
+        return
+    _refresh_film(film_id)
+
+
+def _download_artwork(film: dict, url: str, kind: str) -> str:
+    """下载图片到影片目录，失败时静默跳过。
+
+    `kind` 决定目标文件名（严格按 Emby 规则）：
+      * `cover`  竖版海报 → `{stem}.jpg`（剧集用 `poster.jpg`）
+      * `fanart` 横版背景 → `{stem}-fanart.jpg`（剧集用 `fanart.jpg`）
+
+    注意：**不能**用 `{stem}-poster.jpg` 当竖版——那是 Emby 的 Primary 后缀，
+    虽然也认，但与「同名图」语义重复且容易和横版混淆。
+    """
+    import requests
+
+    directory = Path(str(film.get('dir_path') or ''))
+    if not directory.is_dir():
+        return ''
+    is_series = film.get('kind') in ('series', 'episode')
+    if is_series:
+        target = directory / ('fanart.jpg' if kind == 'fanart' else 'poster.jpg')
+    else:
+        stem = Path(str(film.get('video_path') or '')).stem
+        if not stem:
+            return ''
+        target = directory / (f'{stem}-fanart.jpg' if kind == 'fanart' else f'{stem}.jpg')
+    if target.is_file():
+        return str(target)
+    try:
+        response = requests.get(url, timeout=45, headers={'User-Agent': 'JavSP-WEB/0.1'})
+        response.raise_for_status()
+        temporary = target.with_suffix('.jpg.part')
+        temporary.write_bytes(response.content)
+        temporary.replace(target)
+        return str(target)
+    except (requests.RequestException, OSError) as exc:
+        try:
+            from . import oplog
+            oplog.get('scrape').warning('图片下载失败 %s: %s', kind, exc)
+        except Exception:  # noqa: BLE001
+            pass
+        return ''
+
+
+def _refresh_series_after_task(film_id: str, status: str, error: str, task: dict | None) -> None:
+    """剧集任务结束后刷新：写 tvshow.nfo，再按剧集逻辑重建索引（不改 kind）。"""
+    if status in ('succeeded', 'needs_choice'):
+        apply_native_result(film_id, task or {})
+        try:
+            refresh_series(film_id)
+        except ValueError:
+            # 剧集刷新失败时不能再退回电影逻辑，否则 kind 会被改写成 movie
+            pass
+        with connection() as db:
+            new_state = 'idle' if status == 'succeeded' else 'needs_choice'
+            db.execute("UPDATE films SET scrape_state=?,last_error='',updated_at=? WHERE id=?",
+                       (new_state, now_iso(), film_id))
+    elif status in ('failed', 'cancelled'):
+        with connection() as db:
+            db.execute("UPDATE films SET scrape_state=?,last_error=?,updated_at=? WHERE id=?",
+                       ('failed', error or ('任务已取消' if status == 'cancelled' else '刮削失败'),
+                        now_iso(), film_id))
+    else:
+        with connection() as db:
+            db.execute("UPDATE films SET scrape_state='idle',updated_at=? WHERE id=?",
+                       (now_iso(), film_id))
+
+
 def refresh_film_after_task(film_id: str, status: str, error: str = '', task: dict | None = None) -> None:
     """任务结束后刷新影片索引：成功时重读磁盘（必要时跟随整理后的新路径），失败时保留状态与原因。"""
     if not film_id:
         return
     with connection() as db:
-        row = db.execute('SELECT id FROM films WHERE id=?', (film_id,)).fetchone()
+        row = db.execute('SELECT id, kind FROM films WHERE id=?', (film_id,)).fetchone()
     if not row:
         return
+    # 剧集有自己的刷新路径：走电影逻辑会把 kind 覆盖成 movie
+    if row['kind'] in ('series', 'episode'):
+        _refresh_series_after_task(film_id, status, error, task)
+        return
     if status == 'succeeded':
+        # 标题路径不经过引擎，NFO 由这里按任务结果写回
+        if (task or {}).get('scrape_path') == 'title':
+            apply_native_result(film_id, task or {})
         if not _relocate_film(film_id, task or {}):
             _refresh_film(film_id)
         merged = _merge_nfo_snapshot(get_film(film_id, reconcile=False) or {'id': film_id})
@@ -1566,6 +1917,14 @@ def refresh_film_after_task(film_id: str, status: str, error: str = '', task: di
         _fill_from_task_metadata(film_id, task or {})
         with connection() as db:
             db.execute("UPDATE films SET scrape_state='idle',last_error='',updated_at=? WHERE id=?",
+                       (now_iso(), film_id))
+    elif status == 'needs_choice':
+        # 资料已抓到，但搜索结果有多条：先落盘最可能的一部，同时标记待用户确认
+        if (task or {}).get('scrape_path') == 'title':
+            apply_native_result(film_id, task or {})
+            _refresh_film(film_id)
+        with connection() as db:
+            db.execute("UPDATE films SET scrape_state='needs_choice',last_error='',updated_at=? WHERE id=?",
                        (now_iso(), film_id))
     elif status in ('failed', 'cancelled'):
         _drop_snapshot(film_id)
@@ -1837,7 +2196,17 @@ def _write_nfo(film: dict, values: dict, expected_mtime: float | None) -> Path:
                 head_comments += line.rstrip() + '\n'
                 continue
             break
-        root = ET.parse(target).getroot()
+        try:
+            root = ET.parse(target).getroot()
+        except ET.ParseError:
+            # 磁盘上的 .nfo 不是合法 XML（常见于被 PT 站的发布说明、
+            # BBCode 文本覆盖）。此时不能崩掉保存：
+            # 保留原文件做一份 .bak，然后用全新结构重建。
+            try:
+                shutil.copy2(target, target.with_suffix(target.suffix + '.bak'))
+            except OSError:
+                pass
+            root = ET.Element(root_tag)
         if str(root.tag).lower() != root_tag:
             raise ValueError(f'现有 NFO 根节点不是 {root_tag}，已停止写入')
     else:
@@ -1851,6 +2220,13 @@ def _write_nfo(film: dict, values: dict, expected_mtime: float | None) -> Path:
         _replace_text(root, 'premiered', values.get('release_date', ''))
         _replace_text(root, 'year', (values.get('release_date') or '')[:4])
         _replace_text(root, 'studio', values.get('studio', ''))
+        # 剧集也用 Kodi/tMM 标准外部 ID
+        for item in list(root.findall('uniqueid')):
+            if (item.get('type') or '').lower() in ('tmdb', 'imdb'):
+                root.remove(item)
+        for external, value in (('tmdb', values.get('tmdb_id')), ('imdb', values.get('imdb_id'))):
+            if value:
+                ET.SubElement(root, 'uniqueid', {'type': external}).text = str(value)
     elif kind == 'episode':
         # <episodedetails>：播出日期写 aired，季集号以索引为准
         _replace_text(root, 'aired', values.get('release_date', ''))
@@ -1864,10 +2240,15 @@ def _write_nfo(film: dict, values: dict, expected_mtime: float | None) -> Path:
         _replace_text(root, 'director', values.get('director', ''))
         _replace_text(root, 'runtime', str(values['runtime']) if values.get('runtime') else '')
         for item in list(root.findall('uniqueid')):
-            if (item.get('type') or '').lower() == 'num':
+            if (item.get('type') or '').lower() in ('num', 'tmdb', 'imdb'):
                 root.remove(item)
         if values.get('dvdid'):
             ET.SubElement(root, 'uniqueid', {'type': 'num', 'default': 'true'}).text = values['dvdid']
+        # 普通电影用 Kodi/tMM 标准的外部 ID（不写 num，避免被当成番号）
+        if kind == 'movie':
+            for external, value in (('tmdb', values.get('tmdb_id')), ('imdb', values.get('imdb_id'))):
+                if value:
+                    ET.SubElement(root, 'uniqueid', {'type': external}).text = str(value)
     for item in list(root.findall('actor')):
         root.remove(item)
     for name in values.get('actress') or []:
@@ -1905,6 +2286,14 @@ def _status_for_update(film: dict, payload: dict, nfo_path: str) -> tuple[str, l
         if payload['title'] or nfo_path:
             return 'partial', []
         return 'unscraped', []
+    # 电影：有外部 ID（TMDb / IMDb）的按外部 ID 判定，不再强制要求番号
+    if payload.get('tmdb_id') or payload.get('imdb_id'):
+        missing = []
+        if not payload['title']:
+            missing.append('title')
+        if not film.get('cover_path'):
+            missing.append('cover')
+        return ('complete' if not missing else 'partial'), missing
     return _status_for(payload['dvdid'], payload['title'], film['cover_path'],
                        bool(nfo_path), '', payload['actress'], payload['studio'], payload['release_date'])
 
@@ -1915,8 +2304,11 @@ def update_film(film_id: str, values: dict, write_nfo: bool = True,
     if not film:
         return None
     dvdid = str(values.get('dvdid') or '').strip().upper()
+    tmdb_id = str(values.get('tmdb_id') or '').strip()
+    imdb_id = str(values.get('imdb_id') or '').strip()
     payload = {
-        'dvdid': dvdid, 'title': str(values.get('title') or '').strip(),
+        'dvdid': dvdid, 'tmdb_id': tmdb_id, 'imdb_id': imdb_id,
+        'title': str(values.get('title') or '').strip(),
         'original_title': str(values.get('original_title') or '').strip(),
         'plot': str(values.get('plot') or '').strip(),
         'release_date': str(values.get('release_date') or '').strip(),
@@ -1930,11 +2322,15 @@ def update_film(film_id: str, values: dict, write_nfo: bool = True,
     if write_nfo:
         nfo_path = str(_write_nfo(film, payload, expected_nfo_mtime))
     status, missing = _status_for_update(film, payload, nfo_path)
+    # 用户保存后，标题就属于他自己了：后续重扫的文件名推测不能覆盖
+    title_source = 'manual' if payload['title'] else ''
     with connection() as db:
-        db.execute("""UPDATE films SET dvdid=?,dvdid_source=?,title=?,original_title=?,plot=?,release_date=?,
+        db.execute("""UPDATE films SET dvdid=?,dvdid_source=?,tmdb_id=?,imdb_id=?,title_source=?,
+            title=?,original_title=?,plot=?,release_date=?,
             studio=?,publisher=?,director=?,runtime=?,actress_text=?,nfo_path=?,nfo_mtime=?,status=?,
             missing_fields=?,updated_at=? WHERE id=?""",
-                   (payload['dvdid'], 'manual' if dvdid else film['dvdid_source'], payload['title'],
+                   (payload['dvdid'], 'manual' if dvdid else film['dvdid_source'],
+                    payload['tmdb_id'], payload['imdb_id'], title_source, payload['title'],
                     payload['original_title'], payload['plot'], payload['release_date'], payload['studio'],
                     payload['publisher'], payload['director'], payload['runtime'], '、'.join(payload['actress']),
                     nfo_path, Path(nfo_path).stat().st_mtime if nfo_path and Path(nfo_path).exists() else 0,
@@ -1966,6 +2362,93 @@ def _season_dir(film: dict, season: int) -> Path:
     except OSError:
         pass
     return base
+
+
+def apply_season_result(series_id: str, season: int, data: dict) -> dict:
+    """把一整季的分集资料写进各集的 NFO，并同步索引。
+
+    data 来自 `native_scrape.scrape_season()`：
+        {"name", "overview", "poster", "episodes": [{episode, title, plot,
+          air_date, runtime, still}]}
+
+    行为：
+      * 季级资料写 season NN.nfo（放在季目录，没有季目录就放剧集目录）
+      * 每集按 `episode` 号匹配，写 <episodedetails>
+      * 只覆盖**抓到的字段**，用户手填的其它字段保留
+    """
+    series = get_film(series_id, reconcile=False)
+    if not series or series.get('kind') != 'series':
+        raise ValueError('不是剧集条目')
+    episodes = list((data or {}).get('episodes') or [])
+    if not episodes:
+        raise ValueError('这一季没有取到分集资料')
+
+    # 季目录里的分集条目：按 episode 号建索引
+    with connection() as db:
+        rows = db.execute(
+            "SELECT id, episode FROM films WHERE parent_id=? AND kind='episode' AND season=?",
+            (series_id, int(season))).fetchall()
+    by_number = {int(row['episode']): row['id'] for row in rows if row['episode'] is not None}
+
+    updated: list[int] = []
+    missing: list[int] = []
+    for item in episodes:
+        number = int(item.get('episode') or 0)
+        film_id = by_number.get(number)
+        if not film_id:
+            missing.append(number)
+            continue
+        values = {
+            'title': str(item.get('title') or '').strip(),
+            'plot': str(item.get('plot') or '').strip(),
+            'release_date': str(item.get('air_date') or '').strip(),
+            'runtime': int(item.get('runtime') or 0),
+            'actress': [],
+        }
+        if not any(values[key] for key in ('title', 'plot', 'release_date')):
+            continue
+        try:
+            update_film(film_id, values, write_nfo=True)
+            updated.append(number)
+        except (OSError, ValueError, ET.ParseError):
+            missing.append(number)
+
+    # 季级资料
+    season_written = False
+    season_name = str((data or {}).get('name') or '').strip()
+    season_plot = str((data or {}).get('overview') or '').strip()
+    if season_name or season_plot:
+        root = ET.Element('season')
+        ET.SubElement(root, 'seasonnumber').text = str(int(season))
+        if season_name:
+            ET.SubElement(root, 'title').text = season_name
+        if season_plot:
+            ET.SubElement(root, 'plot').text = season_plot
+        target = _season_dir(series, int(season))
+        target.mkdir(parents=True, exist_ok=True)
+        path = target / 'season.nfo'
+        if path.is_file():
+            try:
+                shutil.copy2(path, path.with_suffix(path.suffix + '.bak'))
+            except OSError:
+                pass
+        temporary = path.with_suffix(path.suffix + '.tmp')
+        temporary.write_text(
+            ET.tostring(root, encoding='utf-8', xml_declaration=True).decode('utf-8'),
+            encoding='utf-8')
+        temporary.replace(path)
+        season_written = True
+
+    try:
+        refresh_series(series_id)
+    except ValueError:
+        pass
+    return {
+        'season': int(season),
+        'updated': sorted(updated),
+        'missing': sorted(missing),
+        'season_nfo': season_written,
+    }
 
 
 def read_season_nfo(series_id: str, season: int) -> dict:
@@ -2078,18 +2561,46 @@ def write_raw_nfo(film_id: str, content: str, expected_mtime: float | None = Non
 # Scrape integration
 
 
-def start_scrape(film_id: str, dvdid: str | None = None, preset_id: str | None = None) -> dict:
+def start_scrape_with_external(film_id: str, *, tmdb_id: str | None = None,
+                               imdb_id: str | None = None,
+                               preset_id: str | None = None) -> dict:
+    """用户从候选面板选定一部：记下外部 ID，并立即按该 ID 重刮。
+
+    记下 ID 之后，后续每次刮削都直接按 ID 取，不会再出现同名歧义。
+    """
+    film = get_film(film_id, reconcile=False)
+    if not film:
+        raise ValueError('影片不存在')
+    tmdb = str(tmdb_id or '').strip()
+    imdb = str(imdb_id or '').strip()
+    if not tmdb and not imdb:
+        raise ValueError('请选择一条候选结果')
+    with connection() as db:
+        db.execute("UPDATE films SET tmdb_id=?,imdb_id=?,updated_at=? WHERE id=?",
+                   (tmdb or film.get('tmdb_id') or '', imdb or film.get('imdb_id') or '',
+                    now_iso(), film_id))
+    return start_scrape(film_id, None, preset_id, external={'tmdb': tmdb, 'imdb': imdb})
+
+
+def start_scrape(film_id: str, dvdid: str | None = None, preset_id: str | None = None,
+                 external: dict | None = None) -> dict:
     from . import tasks
     film = get_film(film_id)
     if not film:
         raise ValueError('影片不存在')
-    if film.get('kind') in ('series', 'episode'):
-        raise ValueError('剧集库不联网刮削，请用「刷新」重新读取 NFO')
+    is_series = film.get('kind') in ('series', 'episode')
     if film['scrape_state'] in ('queued', 'running'):
         raise ValueError('该影片正在刮削')
-    video = Path(film['video_path'])
-    if not video.is_file():
-        raise ValueError('视频文件不存在或不可访问')
+    if is_series:
+        # 剧集条目没有视频文件，刮的是剧集目录（写 tvshow.nfo）
+        target_path = Path(film['dir_path']) if film.get('dir_path') else None
+        if not target_path or not target_path.is_dir():
+            raise ValueError('剧集目录不存在或不可访问')
+        video = target_path
+    else:
+        video = Path(film['video_path'])
+        if not video.is_file():
+            raise ValueError('视频文件不存在或不可访问')
     if dvdid is not None:
         value = str(dvdid).strip().upper()
         if value:
@@ -2098,11 +2609,35 @@ def start_scrape(film_id: str, dvdid: str | None = None, preset_id: str | None =
                            (value, now_iso(), film_id))
             film['dvdid'] = value
     forced = film['dvdid'] or None
+    # 影片已经记下外部 ID（从 NFO 读到或用户手填）时，直接按 ID 刮，不再按标题搜索 ——
+    # 这是「同名影片搜错」的唯一根治办法，也避免了保存 ID 后仍然报错。
+    if not external:
+        existing_tmdb = str(film.get('tmdb_id') or '').strip()
+        existing_imdb = str(film.get('imdb_id') or '').strip()
+        if existing_tmdb or existing_imdb:
+            external = {'tmdb': existing_tmdb, 'imdb': existing_imdb}
     preset = preset_id or library_preset_for_folder(film['root_id']) or 'default'
+    # D1：JAV 路径必须有番号。番号为空时直接跳过，不创建必然失败的任务 ——
+    # 用户可以先在「编辑资料」里手填番号，再点刮削。
+    from . import scrapers as scraper_registry
+    resolved = scraper_registry.resolve_path(preset)
+    # 剧集只按标题刮削：JAV 预设没有可用的剧集刮削器，先说清楚
+    if is_series and resolved['path'] == 'jav':
+        raise ValueError('剧集不能按番号刮削；请给这个媒体库选择含电影/剧集刮削器的预设')
+    # D1：JAV 路径必须有番号。番号为空时直接跳过，不创建必然失败的任务 ——
+    # 用户可以先在「编辑资料」里手填番号，再点刮削。
+    if resolved['path'] == 'jav' and not forced:
+        raise ValueError('该预设只按番号刮削，这部影片缺少番号。请在「编辑资料」里填写番号后再刮削')
     # 引擎写 NFO 是整份重建：先留一份旧资料，任务结束后补回没被抓到的字段
     _snapshot_nfo(film)
+    # 用户**确认过**的标题（manual）才作为查询依据传下去；
+    # 文件名推测的 suggested 只是展示用的预填，不该顶替正常的标题推导。
+    hint = None
+    if str(film.get('title_source') or '') == 'manual':
+        hint = str(film.get('title') or '').strip() or None
     task = tasks.create_task(str(video), preset, source='library', forced_avid=forced,
-                             library_film_id=film_id)
+                             library_film_id=film_id, external_ids=external,
+                             is_series=is_series, title_hint=hint)
     with connection() as db:
         db.execute("UPDATE films SET scrape_state='queued',last_task_id=?,last_error='',updated_at=? WHERE id=?",
                    (task['id'], now_iso(), film_id))

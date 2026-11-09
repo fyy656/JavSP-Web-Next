@@ -34,6 +34,7 @@ from .login_security import login_context, login_limiter
 from . import network_access
 from .config_validation import load_base_config, validate_config_data, yaml_error_message
 from .cookiecloud import CookieCloudError, cookiecloud_summary, fetch_cookiecloud, get_synced_cookies, sync_status, start_scheduler as start_cookiecloud_scheduler
+from . import scrapers as scraper_registry
 from .storage import (
     CUSTOM_CRAWLERS_DIR,
     delete_auto_scrape_schedule_run,
@@ -253,6 +254,25 @@ class CrawlerTestBody(BaseModel):
     input_value: str = Field(min_length=1, max_length=256)
 
 
+class ScraperToggleBody(BaseModel):
+    enabled: bool
+
+
+class ScraperSettingsBody(BaseModel):
+    settings: dict = Field(default_factory=dict)
+
+
+class ScraperMetaBody(BaseModel):
+    display_name: str | None = Field(default=None, max_length=80)
+    description: str | None = Field(default=None, max_length=500)
+    homepage: str | None = Field(default=None, max_length=500)
+    provides: list[str] | None = Field(default=None, max_length=20)
+
+
+class ScraperSourceBody(BaseModel):
+    source: str = Field(min_length=1, max_length=200_000)
+
+
 class CancelTasksBody(BaseModel):
     """要停止的任务 ID；留空表示停止全部排队中/运行中的任务。"""
 
@@ -303,6 +323,8 @@ class PresetBody(BaseModel):
     content: str | None = None
     form: dict = Field(default_factory=dict)
     task_concurrency: int = Field(default=1, ge=1, le=32)
+    # 预设类型：jav（按番号）/ media（按标题）。决定刮削链路与设置面板。
+    kind: Literal["jav", "media"] | None = None
 
 
 class PresetConvertBody(BaseModel):
@@ -773,6 +795,19 @@ def _convert_preset(body: PresetConvertBody) -> dict:
     return {"content": yaml.safe_dump(_deep_merge(base, form), allow_unicode=True, sort_keys=False)}
 
 
+def _preset_kind_for(body: PresetBody, form: dict, fallback: dict | None = None) -> str:
+    """确定预设类型。
+
+    优先用请求里显式声明的 kind；没传时沿用原值；都没有就按刮削器能力推断。
+    """
+    declared = getattr(body, "kind", None)
+    if declared in ("jav", "media"):
+        return declared
+    if fallback and str(fallback.get("kind") or "") in ("jav", "media"):
+        return str(fallback["kind"])
+    return scraper_registry.preset_kind({"form": form})
+
+
 def _prepare_preset(body: PresetBody) -> dict:
     base = _base_config()
     if body.mode == "yaml":
@@ -787,11 +822,17 @@ def _prepare_preset(body: PresetBody) -> dict:
         form = {}
     else:
         form = _normalize_form(body.form, base)
+        # 影视预设先裁掉 JavSP 专用字段，再做校验：
+        # 否则那些「本来就不生效」的设置会因为格式不合法把保存拦下来。
+        if getattr(body, "kind", None) == "media":
+            form = scraper_registry.trim_media_preset(form)
         parsed = form
-    try:
-        validate_config_data(_deep_merge(base, parsed))
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # 影视预设不经过 JavSP 引擎，没必要（也不应该）用 JavSP 的规则校验它
+    if getattr(body, "kind", None) != "media":
+        try:
+            validate_config_data(_deep_merge(base, parsed))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"form": form, "parsed": parsed}
 
 
@@ -857,23 +898,24 @@ def _built_in_crawler_paths() -> dict[str, Path]:
 
 
 def _crawler_catalog() -> list[dict]:
+    """兼容旧接口：返回当前「已启用」的刮削器，附带展示名。"""
     disabled = get_disabled_built_in_crawlers()
-    custom_paths = {
-        path.stem: path
-        for path in CUSTOM_CRAWLERS_DIR.glob("*.py")
-        if not path.stem.startswith("_")
-    }
-    sources = [
-        {"name": name, "kind": "built_in"}
-        for name in _built_in_crawler_paths()
-        if name not in disabled and name not in custom_paths
-    ]
-    sources.extend({"name": name, "kind": "custom"} for name in sorted(custom_paths))
-    return sources
+    result = []
+    for name in scraper_registry.available_names():
+        if name in disabled:
+            continue
+        entry = scraper_registry.catalog_entry(name)
+        result.append({
+            "name": name,
+            "kind": "built_in" if entry["kind"] == "built_in" else "custom",
+            "display_name": entry.get("display_name") or name,
+        })
+    return result
 
 
 def _available_crawler_names() -> set[str]:
-    return {item["name"] for item in _crawler_catalog()}
+    """所有登记的刮削器（含已停用），供测试 / 校验使用。"""
+    return set(scraper_registry.available_names())
 
 
 def _crawler_source(name: str) -> dict | None:
@@ -903,20 +945,42 @@ def _normalize_form(form: dict, base: dict | None = None) -> dict:
             raise HTTPException(status_code=400, detail=f"分类 {section} 应按“配置项: 内容”填写，不能是列表或一段普通文字")
         value = _drop_empty_strings(value) or {}
         normalized[section] = _coerce_like(value, base.get(section, {}))
-    media_types = normalized.get("scanner", {}).get("media_types")
-    selection = normalized.get("crawler", {}).get("selection")
-    if isinstance(media_types, list) and isinstance(selection, dict):
-        category_ids = {
-            str(item.get("id") or "").strip().lower()
-            for item in media_types
-            if isinstance(item, dict) and str(item.get("id") or "").strip()
-        }
-        normalized["crawler"]["selection"] = {
-            category_id: crawlers
-            for category_id, crawlers in selection.items()
-            if str(category_id).strip().lower() in category_ids
-        }
+    crawler = normalized.get("crawler")
+    if isinstance(crawler, dict):
+        # 预设只关心「用哪些刮削器」这一份有序列表（默认空，由用户添加）。
+        # 旧版本按影片分类的 selection 会在保存时归一化成扁平列表，
+        # 运行期再由 tasks 展开回引擎需要的分类结构。
+        scrapers = crawler.get("scrapers")
+        if isinstance(scrapers, list):
+            crawler["scrapers"] = _dedupe_names(scrapers)
+        elif isinstance(crawler.get("selection"), dict):
+            crawler["scrapers"] = _flatten_selection(crawler["selection"])
+        crawler.pop("selection", None)
     return normalized
+
+
+def _dedupe_names(values) -> list[str]:
+    """去重并保留顺序，只接受合法模块名。"""
+    seen: list[str] = []
+    for item in values if isinstance(values, (list, tuple)) else []:
+        name = str(item or "").strip()
+        if name and name not in seen:
+            seen.append(name)
+    return seen
+
+
+def _flatten_selection(selection: dict) -> list[str]:
+    """把旧版「按分类分组」的 selection 合并成一个有序列表。"""
+    if not isinstance(selection, dict):
+        return []
+    ordered: list[str] = []
+    # 普通影片排在最前，其余分类按出现顺序追加
+    keys = ["normal"] + [key for key in selection if key != "normal"]
+    for key in keys:
+        names = selection.get(key)
+        if isinstance(names, list):
+            ordered.extend(names)
+    return _dedupe_names(ordered)
 
 
 def _public_preset(preset: dict) -> dict:
@@ -925,6 +989,8 @@ def _public_preset(preset: dict) -> dict:
         result["task_concurrency"] = max(1, min(32, int(result.get("task_concurrency", 1))))
     except (TypeError, ValueError):
         result["task_concurrency"] = 1
+    # 老预设没有 kind：按刮削器能力推断，前端据此选择面板
+    result["kind"] = scraper_registry.preset_kind(preset)
     base = _base_config()
     if result.get("mode") == "form":
         result["form_text"] = {
@@ -946,6 +1012,14 @@ def _public_preset(preset: dict) -> dict:
             result["form_values"] = _deep_merge(base, parsed)
     if "form_values" not in result:
         result["form_values"] = base
+    # 统一成扁平刮削器列表：避免 base 里的 selection 泄漏到前端，
+    # 也让旧预设自动升级成新结构（前端只认 crawler.scrapers）。
+    values = result["form_values"]
+    if isinstance(values, dict) and isinstance(values.get("crawler"), dict):
+        crawler = values["crawler"]
+        if not isinstance(crawler.get("scrapers"), list):
+            crawler["scrapers"] = _flatten_selection(crawler.get("selection") or {})
+        crawler.pop("selection", None)
     return result
 
 
@@ -1136,12 +1210,16 @@ def test_preset_proxy_connectivity(body: ProxyConnectivityTestBody, _: dict = De
 def create_preset(body: PresetBody, _: dict = Depends(require_admin)) -> dict:
     prepared = _prepare_preset(body)
     form = prepared["form"]
+    kind = _preset_kind_for(body, form)
+    if kind == "media":
+        form = scraper_registry.trim_media_preset(form)
     preset = {
         "id": uuid.uuid4().hex[:10],
         "name": body.name,
         "mode": body.mode,
         "content": body.content or "",
         "form": form,
+        "kind": kind,
         "task_concurrency": body.task_concurrency,
         "created_at": now_iso(),
         "updated_at": now_iso(),
@@ -1158,7 +1236,12 @@ def update_preset(preset_id: str, body: PresetBody, _: dict = Depends(require_ad
         raise HTTPException(status_code=404, detail="预设不存在")
     prepared = _prepare_preset(body)
     form = prepared["form"]
-    current.update({"name": body.name, "mode": body.mode, "content": body.content or "", "form": form, "task_concurrency": body.task_concurrency, "updated_at": now_iso()})
+    kind = _preset_kind_for(body, form, fallback=current)
+    if kind == "media":
+        form = scraper_registry.trim_media_preset(form)
+    current.update({"name": body.name, "mode": body.mode, "content": body.content or "",
+                    "form": form, "kind": kind, "task_concurrency": body.task_concurrency,
+                    "updated_at": now_iso()})
     save_preset(current)
     library_store.invalidate_preset_cache()
     return _public_preset(current)
@@ -1288,33 +1371,28 @@ def delete_custom_crawler(name: str, _: dict = Depends(require_admin)) -> dict:
 
 @app.delete("/api/crawler-config/built-in/{name}")
 def disable_built_in_crawler(name: str, _: dict = Depends(require_admin)) -> dict:
-    if name not in _built_in_crawler_paths():
-        raise HTTPException(status_code=404, detail="内置爬虫不存在")
-    disabled = get_disabled_built_in_crawlers()
-    disabled.add(name)
-    save_disabled_built_in_crawlers(disabled)
+    """兼容旧接口：停用一块积木（等同于新的启用开关）。"""
+    if name not in set(scraper_registry.available_names()):
+        raise HTTPException(status_code=404, detail="刮削器不存在")
+    scraper_registry.set_enabled(name, False)
     return {"ok": True, "name": name}
 
 
 @app.post("/api/crawler-config/built-in/{name}/restore")
 def restore_built_in_crawler(name: str, _: dict = Depends(require_admin)) -> dict:
-    if name not in _built_in_crawler_paths():
-        raise HTTPException(status_code=404, detail="内置爬虫不存在")
-    disabled = get_disabled_built_in_crawlers()
-    disabled.discard(name)
-    save_disabled_built_in_crawlers(disabled)
+    """兼容旧接口：恢复一块积木。"""
+    if name not in set(scraper_registry.available_names()):
+        raise HTTPException(status_code=404, detail="刮削器不存在")
+    scraper_registry.set_enabled(name, True)
     return {"ok": True, "name": name}
 
 
-@app.post("/api/crawler-config/test")
-def test_crawler(body: CrawlerTestBody, _: dict = Depends(require_admin)) -> dict:
-    """Run one crawler against an explicit ID and return every MovieInfo field."""
-    crawler_names = _available_crawler_names()
-    if body.name not in crawler_names:
-        raise HTTPException(status_code=404, detail="爬虫不存在")
-    value = body.input_value.strip()
-    if not value:
-        raise HTTPException(status_code=400, detail="请输入要测试的番号")
+def _run_crawler_test(name: str, value: str) -> dict:
+    """Run one crawler (built-in or plugin) against an explicit ID.
+
+    Returns all ``MovieInfo`` fields plus ``error`` / ``output``. Shared by the
+    legacy /api/crawler-config/test and the new /api/scrapers/{name}/test.
+    """
     config_path = None
     cookiecloud_path = None
     cookiecloud_warning = ""
@@ -1325,6 +1403,9 @@ def test_crawler(body: CrawlerTestBody, _: dict = Depends(require_admin)) -> dic
         env = os.environ.copy()
         env["PYTHONPATH"] = str(CUSTOM_CRAWLERS_DIR) + os.pathsep + str(VENDOR_DIR) + os.pathsep + env.get("PYTHONPATH", "")
         env["JAVSP_WEB_CUSTOM_CRAWLERS_DIR"] = str(CUSTOM_CRAWLERS_DIR)
+        from . import scrapers as scraper_registry
+        scraper_registry.ensure_plugin_files()
+        env.update(scraper_registry.runtime_env())
         settings = get_cookiecloud_settings(include_password=True)
         if settings.get("enabled"):
             try:
@@ -1336,7 +1417,7 @@ def test_crawler(body: CrawlerTestBody, _: dict = Depends(require_admin)) -> dic
             except CookieCloudError as exc:
                 cookiecloud_warning = f"CookieCloud 同步失败，测试将不携带登录 Cookie：{exc}"
         completed = subprocess.run(
-            [sys.executable, "-c", _CRAWLER_TEST_SCRIPT, "-c", config_path, body.name, value],
+            [sys.executable, "-c", _CRAWLER_TEST_SCRIPT, "-c", config_path, name, value],
             cwd=str(VENDOR_DIR),
             env=env,
             stdout=subprocess.PIPE,
@@ -1346,16 +1427,16 @@ def test_crawler(body: CrawlerTestBody, _: dict = Depends(require_admin)) -> dic
         output = completed.stdout.decode("utf-8", errors="replace")
         result_line = next((line for line in reversed(output.splitlines()) if line.startswith(_CRAWLER_TEST_MARKER)), "")
         if not result_line:
-            return {"crawler": body.name, "input_value": value, "data": {}, "error": "爬虫测试未返回结果", "output": output[-40_000:]}
+            return {"crawler": name, "input_value": value, "data": {}, "error": "刮削器测试未返回结果", "output": output[-40_000:]}
         result = json.loads(result_line[len(_CRAWLER_TEST_MARKER):])
         result["output"] = output.replace(result_line, "").strip()[-40_000:]
         if cookiecloud_warning:
             result["output"] = (cookiecloud_warning + "\n" + result["output"]).strip()
         return result
     except subprocess.TimeoutExpired:
-        return {"crawler": body.name, "input_value": value, "data": {}, "error": "爬虫测试超时（90 秒）", "output": ""}
+        return {"crawler": name, "input_value": value, "data": {}, "error": "刮削器测试超时（90 秒）", "output": ""}
     except (OSError, ValueError, json.JSONDecodeError) as exc:
-        return {"crawler": body.name, "input_value": value, "data": {}, "error": str(exc) or exc.__class__.__name__, "output": ""}
+        return {"crawler": name, "input_value": value, "data": {}, "error": str(exc) or exc.__class__.__name__, "output": ""}
     finally:
         if config_path:
             try:
@@ -1367,6 +1448,258 @@ def test_crawler(body: CrawlerTestBody, _: dict = Depends(require_admin)) -> dic
                 Path(cookiecloud_path).unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+@app.post("/api/crawler-config/test")
+def test_crawler(body: CrawlerTestBody, _: dict = Depends(require_admin)) -> dict:
+    """兼容旧接口：按名字运行一次刮削器测试。"""
+    if body.name not in _available_crawler_names():
+        raise HTTPException(status_code=404, detail="爬虫不存在")
+    value = body.input_value.strip()
+    if not value:
+        raise HTTPException(status_code=400, detail="请输入要测试的番号")
+    return _run_crawler_test(body.name, value)
+
+
+# ---------------------------------------------------------------------------
+# 刮削器（搭积木）管理接口
+# ---------------------------------------------------------------------------
+
+def _scraper_or_404(name: str) -> dict:
+    if name not in set(scraper_registry.available_names()):
+        raise HTTPException(status_code=404, detail="刮削器不存在")
+    return scraper_registry.catalog_entry(name)
+
+
+def _public_scrapers(user: dict) -> list[dict]:
+    admin = user.get("role") == "admin"
+    result = scraper_registry.catalog()
+    if not admin:
+        # 非管理员不接触任何密钥：配置打码、源码与设置编辑入口隐藏。
+        for item in result:
+            item["settings"] = scraper_registry.public_settings(item["name"])
+            item["editable_source"] = False
+    return result
+
+
+@app.get("/api/scrapers")
+def list_scrapers(user: dict = Depends(current_user)) -> dict:
+    """刮削器目录（含开关、配置、最近状态），供管理页与预设页共用。"""
+    return {"scrapers": _public_scrapers(user), "status": scraper_registry.all_statuses()}
+
+
+@app.post("/api/scrapers/{name}/enable")
+def enable_scraper(name: str, body: ScraperToggleBody, user: dict = Depends(require_admin)) -> dict:
+    try:
+        scraper_registry.set_enabled(name, body.enabled)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="刮削器不存在") from None
+    return {"ok": True, "name": name, "enabled": body.enabled,
+            "scrapers": _public_scrapers(user)}
+
+
+@app.put("/api/scrapers/{name}/settings")
+def save_scraper_settings(name: str, body: ScraperSettingsBody, user: dict = Depends(require_admin)) -> dict:
+    _scraper_or_404(name)
+    scraper_registry.update_settings(name, body.settings)
+    return {"ok": True, "name": name, "settings": scraper_registry.get_settings(name),
+            "scrapers": _public_scrapers(user)}
+
+
+@app.put("/api/scrapers/{name}/meta")
+def save_scraper_meta(name: str, body: ScraperMetaBody, user: dict = Depends(require_admin)) -> dict:
+    """编辑积木的展示名 / 说明 / 推荐分类（不影响引擎里的模块名）。"""
+    _scraper_or_404(name)
+    scraper_registry.set_overrides(name, body.model_dump(exclude_none=True))
+    return {"ok": True, "name": name, "scrapers": _public_scrapers(user)}
+
+
+@app.get("/api/scrapers/{name}/source")
+def get_scraper_source(name: str, _: dict = Depends(require_admin)) -> dict:
+    entry = _scraper_or_404(name)
+    if entry["kind"] == "built_in":
+        source = _crawler_source(name)
+        return {"name": name, "kind": "built_in", "source": (source or {}).get("source", ""),
+                "editable": False, "restorable": False}
+    source = scraper_registry.plugin_source(name)
+    if source is None:
+        custom = _crawler_source(name)
+        source = (custom or {}).get("source", "")
+        restorable = False
+    else:
+        restorable = name in scraper_registry.PLUGIN_SOURCES
+    return {"name": name, "kind": entry["kind"], "source": source,
+            "editable": True, "restorable": restorable}
+
+
+@app.put("/api/scrapers/{name}/source")
+def save_scraper_source(name: str, body: ScraperSourceBody, user: dict = Depends(require_admin)) -> dict:
+    """保存用户编辑的刮削器源码（插件 / 自定义积木）。"""
+    entry = _scraper_or_404(name)
+    if entry["kind"] == "built_in":
+        raise HTTPException(status_code=400, detail="内置刮削器源码只读，如需要请复制成自定义积木")
+    if "def parse_data" not in body.source:
+        raise HTTPException(status_code=400, detail="刮削器代码必须定义 parse_data(movie) 函数")
+    try:
+        compile(body.source, f"{name}.py", "exec")
+    except SyntaxError as exc:
+        raise HTTPException(status_code=400, detail=f"Python 语法错误: {exc.msg}（第 {exc.lineno} 行）") from exc
+    scraper_registry.save_source(name, body.source)
+    return {"ok": True, "name": name, "scrapers": _public_scrapers(user)}
+
+
+@app.post("/api/scrapers/{name}/restore")
+def restore_scraper_source(name: str, _: dict = Depends(require_admin)) -> dict:
+    try:
+        source = scraper_registry.restore_source(name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "name": name, "source": source}
+
+
+class ScraperCustomBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
+    display_name: str = Field(default="", max_length=80)
+
+
+@app.post("/api/scrapers/custom")
+def create_custom_scraper(body: ScraperCustomBody, user: dict = Depends(require_admin)) -> dict:
+    """新增一块自定义积木（从 parse_data 模板开始编辑）。"""
+    import re as _re
+    if not _re.fullmatch(r"[a-z][a-z0-9_]*", body.name):
+        raise HTTPException(status_code=400, detail="名称需以小写字母开头，只含小写字母、数字与下划线")
+    if body.name in scraper_registry.reserved_names() or body.name in set(scraper_registry.available_names()):
+        raise HTTPException(status_code=409, detail="该名称已被使用，请换一个")
+    template = (
+        "from javsp.datatype import MovieInfo\n\n\n"
+        "def parse_data(movie: MovieInfo):\n"
+        "    # 在这里填充 movie.title / movie.cover 等字段\n"
+        "    raise NotImplementedError('Implement this scraper')\n"
+    )
+    scraper_registry.save_source(body.name, template)
+    if body.display_name.strip():
+        scraper_registry.set_overrides(body.name, {"display_name": body.display_name.strip()})
+    return {"ok": True, "name": body.name, "scrapers": _public_scrapers(user)}
+
+
+@app.delete("/api/scrapers/custom/{name}")
+def delete_custom_scraper(name: str, user: dict = Depends(require_admin)) -> dict:
+    entry = _scraper_or_404(name)
+    if entry["kind"] != "custom":
+        raise HTTPException(status_code=400, detail="只能删除自定义积木；内置与插件积木请改用启用开关")
+    if not scraper_registry.delete_source(name):
+        raise HTTPException(status_code=404, detail="自定义刮削器文件不存在")
+    return {"ok": True, "name": name, "scrapers": _public_scrapers(user)}
+
+
+class ScraperTestBody(BaseModel):
+    # 留空时使用积木自己声明的检测样本
+    input_value: str = Field(default="", max_length=256)
+    check_only: bool = False
+
+
+def _probe_scraper(name: str, input_value: str, check_only: bool) -> dict:
+    """跑一次检测并把结果写成细粒度状态。
+
+    check_only=True  只检查开关 / 配置 / 源码语法，不联网
+    check_only=False 真实调用一次刮削器，按能力严格判定是否可用
+    """
+    entry = scraper_registry.catalog_entry(name)
+    mode = "check" if check_only else "test"
+    if check_only:
+        probe = _run_crawler_probe(name)
+        state = "ok" if probe["ok"] else "request_error"
+        status = scraper_registry.make_status(state, probe["message"], mode=mode)
+        scraper_registry.set_status(name, status)
+        return {"status": status, "result": probe}
+
+    # 用积木自己的能力样本检测，避免拿番号去搜标题型刮削器
+    sample = str(input_value or "").strip() or str(entry.get("sample") or "").strip()
+    if not sample:
+        status = scraper_registry.make_status(
+            "request_error", "这块刮削器没有声明检测样本，无法测试", mode=mode)
+        scraper_registry.set_status(name, status)
+        return {"status": status, "result": {"error": status["message"]}}
+
+    started = time.monotonic()
+    result = _run_crawler_test(name, sample)
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    http_status = _extract_http_status(result)
+    error = str(result.get("error") or "")
+    if error:
+        status = scraper_registry.status_from_error(
+            RuntimeError(error), http_status=http_status, elapsed_ms=elapsed_ms, mode=mode)
+    else:
+        capability = str(entry.get("sample_capability") or "")
+        ok, message = scraper_registry.evaluate_result(result.get("data") or {}, sample, capability)
+        status = scraper_registry.make_status(
+            "ok" if ok else "invalid_response", message,
+            http_status=http_status, elapsed_ms=elapsed_ms, mode=mode)
+    scraper_registry.set_status(name, status)
+    return {"status": status, "result": result}
+
+
+def _extract_http_status(result: dict) -> int:
+    """从测试输出里尽量解析出 HTTP 状态码，用于区分 401/403/407/429。"""
+    text = f"{result.get('error') or ''}\n{result.get('output') or ''}"
+    match = re.search(r"\bHTTP\s*(?:Status\s*)?(\d{3})\b", text, re.I)
+    if match:
+        return int(match.group(1))
+    match = re.search(r"\b(4\d{2}|5\d{2})\b", text)
+    return int(match.group(1)) if match else 0
+
+
+def _run_crawler_probe(name: str) -> dict:
+    """只检查开关、配置与源码是否齐备，不发起网络请求。"""
+    if not scraper_registry.is_enabled(name):
+        return {"ok": False, "message": "该刮削器已停用"}
+    entry = scraper_registry.catalog_entry(name)
+    missing = []
+    for field in entry.get("settings_schema") or []:
+        if field.get("required") and not str(scraper_registry.get_settings(name).get(field["key"]) or "").strip():
+            missing.append(field.get("label") or field["key"])
+    if missing:
+        return {"ok": False, "message": "缺少配置：" + "、".join(missing)}
+    # 插件 / 自定义积木的源码必须定义 parse_data；内置源码由引擎保证。
+    if entry["kind"] != "built_in":
+        scraper_registry.ensure_plugin_files()
+        source = scraper_registry.custom_source(name)
+        if not source:
+            return {"ok": False, "message": "找不到刮削器源码文件"}
+        if "def parse_data" not in source:
+            return {"ok": False, "message": "源码缺少 parse_data(movie) 函数"}
+        try:
+            compile(source, f"{name}.py", "exec")
+        except SyntaxError as exc:
+            return {"ok": False, "message": f"源码语法错误：{exc.msg}（第 {exc.lineno} 行）"}
+    return {"ok": True, "message": "模块与配置就绪"}
+
+
+@app.post("/api/scrapers/{name}/test")
+def test_scraper(name: str, body: ScraperTestBody, _: dict = Depends(require_admin)) -> dict:
+    _scraper_or_404(name)
+    # 不传输入时自动使用积木自己的检测样本
+    return _probe_scraper(name, body.input_value.strip(), body.check_only)
+
+
+class ScraperCheckAllBody(BaseModel):
+    names: list[str] = Field(default_factory=list, max_length=100)
+
+
+@app.post("/api/scrapers/check-all")
+def check_all_scrapers(body: ScraperCheckAllBody, user: dict = Depends(require_admin)) -> dict:
+    """统一体检：逐块检查配置与模块，把状态写回目录。"""
+    names = body.names or [item for item in scraper_registry.available_names()
+                           if scraper_registry.is_enabled(item)]
+    updates = {}
+    for name in names:
+        if name not in set(scraper_registry.available_names()):
+            continue
+        probe = _run_crawler_probe(name)
+        updates[name] = scraper_registry.make_status(
+            "ok" if probe["ok"] else "request_error", probe["message"], mode="check")
+    scraper_registry.set_statuses(updates)
+    return {"ok": True, "status": scraper_registry.all_statuses(), "scrapers": _public_scrapers(user)}
 
 
 @app.put("/api/config")
@@ -2838,6 +3171,41 @@ def library_season_nfo_write(film_id: str, body: LibrarySeasonNfoBody,
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+class LibrarySeasonScrapeBody(BaseModel):
+    season: int = Field(default=1, ge=0, le=200)
+
+
+@app.post("/api/library/series/{film_id}/season-scrape", status_code=202)
+def library_season_scrape(film_id: str, body: LibrarySeasonScrapeBody,
+                          _: dict = Depends(require_admin)) -> dict:
+    """按 TMDb 取一整季的分集资料，写入各集 NFO 与 season.nfo。
+
+    同步执行（一次 HTTP 请求即可取回整季，通常 1-3 秒），
+    返回已写入的集数与缺失的集号。
+    """
+    film = _library_film_or_404(film_id, reconcile=False)
+    if film.get("kind") != "series":
+        raise HTTPException(status_code=400, detail="只有剧集可以刮削分集")
+    tmdb_id = str(film.get("tmdb_id") or "").strip()
+    if not tmdb_id:
+        raise HTTPException(status_code=400, detail="这部剧还没有 TMDb ID，请先刮削剧集资料或手动填写")
+    preset_id = library_store.library_preset_for_folder(film["root_id"]) or "default"
+    preset = get_preset(preset_id) or {}
+    crawler = ((preset.get("form") or {}).get("crawler") or {})
+    nodes = [{"name": str(name)} for name in (crawler.get("scrapers") or []) if str(name).strip()]
+    try:
+        from . import native_scrape
+        outcome = native_scrape.scrape_season(tmdb_id, body.season, nodes)
+        if not outcome.get("ok"):
+            raise HTTPException(status_code=400, detail=outcome.get("error") or "取分集资料失败")
+        result = library_store.apply_season_result(film_id, body.season, outcome.get("data") or {})
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"film": library_store.get_film(film_id, reconcile=False), **result}
+
+
 @app.get("/api/library/films/{film_id}/nfo")
 def library_film_nfo(film_id: str, _: dict = Depends(current_user)) -> dict:
     _library_film_or_404(film_id, reconcile=False)
@@ -2860,6 +3228,46 @@ def write_library_film_nfo(film_id: str, body: LibraryNfoBody, _: dict = Depends
 def scrape_library_film(film_id: str, body: LibraryScrapeBody, _: dict = Depends(require_admin)) -> dict:
     try:
         return library_store.start_scrape(film_id, body.dvdid, body.preset_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class FilmChoiceBody(BaseModel):
+    """用户在候选面板里选定的一项。"""
+    tmdb_id: str | None = Field(default=None, max_length=32)
+    imdb_id: str | None = Field(default=None, max_length=32)
+    preset_id: str | None = Field(default=None, max_length=80)
+
+
+@app.get("/api/library/films/{film_id}/candidates")
+def library_film_candidates(film_id: str, _: dict = Depends(current_user)) -> dict:
+    """返回这部影片最近的候选列表（标题路径多结果时）。
+
+    候选来自任务记录；没有候选时返回空列表，前端据此不显示面板。
+    """
+    film = library_store.get_film(film_id, reconcile=False)
+    if not film:
+        raise HTTPException(status_code=404, detail="影片不存在")
+    task_id = str(film.get("last_task_id") or "")
+    record = None
+    if task_id:
+        from .task_store import record as task_record
+        record = task_record(task_id, logs=False)
+    candidates = list((record or {}).get("scrape_candidates") or [])
+    return {
+        "candidates": candidates,
+        "status": (record or {}).get("status") or "",
+        "query": (record or {}).get("scrape_query") or {},
+        "task_id": task_id,
+    }
+
+
+@app.post("/api/library/films/{film_id}/choose", status_code=202)
+def choose_library_film(film_id: str, body: FilmChoiceBody, _: dict = Depends(require_admin)) -> dict:
+    """用户从候选里选定一部：记下外部 ID，并按该 ID 立即重刮。"""
+    try:
+        return library_store.start_scrape_with_external(
+            film_id, tmdb_id=body.tmdb_id, imdb_id=body.imdb_id, preset_id=body.preset_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -3131,6 +3539,36 @@ def library_film_cover(film_id: str, request: Request, _: dict = Depends(current
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers=headers)
     lowered = cover.lower()
+    media_type = "image/png" if lowered.endswith(".png") else "image/webp" if lowered.endswith(".webp") else "image/jpeg"
+    return Response(content=data, media_type=media_type, headers=headers)
+
+
+@app.get("/api/library/films/{film_id}/fanart")
+def library_film_fanart(film_id: str, request: Request, _: dict = Depends(current_user)) -> Response:
+    """横版图（Backdrop / Thumb）。
+
+    按 Emby 规则：横版是 `fanart` / `backdrop` / `landscape` 等，
+    `-poster` 属于竖版 Primary，不会出现在这里。
+    预设里 `fanart.basename_pattern` 配成 `{filename}-fanart` 即可产出横版图。
+    """
+    film = _library_film_or_404(film_id, reconcile=False)
+    fanart = str(film.get("fanart_path") or "")
+    # 没有独立横版图时，退回到竖版封面（前端会按 contain 处理，不会拉伸变形）
+    if not fanart:
+        return library_film_cover(film_id, request, _)
+    if fanart.lower().startswith(("http://", "https://")):
+        return RedirectResponse(fanart, status_code=302)
+    if not Path(fanart).is_file():
+        return library_film_cover(film_id, request, _)
+    try:
+        data = Path(fanart).read_bytes()
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="横版图不可读") from exc
+    etag = 'W/"' + hashlib.sha256(data).hexdigest() + '"'
+    headers = {"ETag": etag, "Cache-Control": "private, max-age=300"}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    lowered = fanart.lower()
     media_type = "image/png" if lowered.endswith(".png") else "image/webp" if lowered.endswith(".webp") else "image/jpeg"
     return Response(content=data, media_type=media_type, headers=headers)
 

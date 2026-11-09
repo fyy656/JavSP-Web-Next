@@ -298,13 +298,29 @@ def _season_number_from_nfo(folder: Path) -> int | None:
 
 
 def find_poster(folder: Path, stem: str = "") -> str:
-    """剧集/分集封面：poster / folder / cover / <名称>-poster。"""
-    names = ["poster", f"{stem}-poster"] if stem else ["poster"]
-    for name in [*names, "folder", "cover"]:
+    """剧集/分集封面（Primary）。
+
+    与影片用**同一套** Emby 规则，避免两种媒体库显示不一致：
+      1. `{stem}` 同名图（剧集通常没有 stem，跳过）
+      2. 纯名 poster / folder / cover / default
+      3. `{stem}-poster` / `-cover` / `-default` / `-movie` / `-folder`
+    """
+    if stem:
+        for extension in IMAGE_EXTENSIONS:
+            candidate = folder / f"{stem}{extension}"
+            if candidate.is_file():
+                return str(candidate)
+    for name in ("poster", "folder", "cover", "default"):
         for extension in IMAGE_EXTENSIONS:
             candidate = folder / f"{name}{extension}"
             if candidate.is_file():
                 return str(candidate)
+    if stem:
+        for suffix in ("poster", "cover", "default", "movie", "folder"):
+            for extension in IMAGE_EXTENSIONS:
+                candidate = folder / f"{stem}-{suffix}{extension}"
+                if candidate.is_file():
+                    return str(candidate)
     return ""
 
 
@@ -322,12 +338,26 @@ def find_thumb(video: Path) -> str:
     return ""
 
 
-def find_fanart(folder: Path) -> str:
-    for name in ("fanart", "backdrop"):
-        for extension in IMAGE_EXTENSIONS:
-            candidate = folder / f"{name}{extension}"
-            if candidate.is_file():
-                return str(candidate)
+def find_fanart(folder: Path, stem: str = "") -> str:
+    """剧集横版图（Backdrop）。
+
+    与影片用同一套 Emby 规则：
+      1. Backdrop 后缀（`{stem}-fanart` / `-backdrop` / `-background` / `-art`）
+      2. Backdrop 纯名（`fanart` / `backdrop` / `background` / `landscape`）
+      3. Thumb 类兜底（`{stem}-landscape` / `{stem}-thumb` / `thumb`）
+    """
+    tiers = []
+    if stem:
+        tiers.append([f"{stem}-{s}" for s in ("fanart", "backdrop", "background", "art")])
+    tiers.append(["fanart", "backdrop", "background", "landscape"])
+    tail = [f"{stem}-landscape", f"{stem}-thumb"] if stem else []
+    tiers.append([*tail, "thumb"])
+    for tier in tiers:
+        for name in tier:
+            for extension in IMAGE_EXTENSIONS:
+                candidate = folder / f"{name}{extension}"
+                if candidate.is_file():
+                    return str(candidate)
     return ""
 
 
@@ -378,6 +408,12 @@ def parse_tvshow_nfo(path: Path) -> dict:
     data["actors"] = [{"name": (node.findtext("name") or "").strip(),
                        "role": (node.findtext("role") or "").strip()}
                       for node in root.findall("actor") if (node.findtext("name") or "").strip()]
+    # Kodi/tMM 标准外部 ID：用于重新刮削时按 ID 直取，避免同名剧集搜错
+    for node in root.findall("uniqueid"):
+        kind = (node.get("type") or "").lower()
+        value = (node.text or "").strip()
+        if kind in ("tmdb", "imdb") and value:
+            data[f"{kind}_id"] = value
     thumb = ""
     for node in root.findall("thumb"):
         if (node.text or "").strip():

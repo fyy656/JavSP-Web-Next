@@ -100,8 +100,77 @@ async function main() {
     assert.match(unscrapedMarkup, /data-tone="neutral">未刮削/);
     assert.match(unscrapedMarkup, /填写番号/);
 
-    assert.match(library.internals.cardMarkup(film({ scrape_state: 'failed', status: 'partial' })), /data-tone="danger">刮削失败/);
-    assert.match(library.internals.cardMarkup(film({ status: 'missing' })), /文件已丢失/);
+    // JAV 卡片显示番号；普通影视没有番号时不能出现孤零零的横杠
+    const javCard = library.internals.cardMarkup(film({ dvdid: 'SSIS-001', title: '某部影片' }));
+    assert.match(javCard, /<strong class="lib-id">SSIS-001<\/strong>/, 'JAV 卡片显示番号');
+    const movieCard = library.internals.cardMarkup(
+      film({ dvdid: '', title: '花木兰', tmdb_id: '337401' }));
+    assert.doesNotMatch(movieCard, /lib-id/, '电影无番号时不应渲染番号行');
+    assert.doesNotMatch(movieCard, />—</, '不应出现占位横杠');
+
+    // 1.5) 海报形态：竖版取 cover，横版取 fanart；横版没有独立图时退回封面
+  {
+    const { library } = boot();
+    library.internals.state.posterShape = 'portrait';
+    const portrait = library.internals.cardMarkup(film());
+    assert.match(portrait, /\/api\/library\/films\/f-1\/cover\?v=/, '竖版用 cover');
+    assert.doesNotMatch(portrait, /\/fanart\?v=/, '竖版不该请求 fanart');
+
+    library.internals.state.posterShape = 'landscape';
+    const withFanart = library.internals.cardMarkup(film({ fanart_path: '/x/ABC-123-fanart.jpg' }));
+    assert.match(withFanart, /\/api\/library\/films\/f-1\/fanart\?v=/, '横版用 fanart');
+
+    // 没有横版图、但有竖版封面：仍显示图（后端会退回封面），不算“无封面”
+    const fallback = library.internals.cardMarkup(film({ fanart_path: '', cover_path: '/x/poster.jpg' }));
+    assert.match(fallback, /\/fanart\?v=/, '退回封面也走 fanart 接口');
+
+    // 两种图都没有：显示无封面占位
+    const nothing = library.internals.cardMarkup(film({ fanart_path: '', cover_path: '' }));
+    assert.doesNotMatch(nothing, /\/fanart\?v=/);
+
+    library.internals.state.posterShape = 'portrait';
+  }
+
+  // 1.6) 媒体库设置：预设下拉框必须回填当前值（曾被异步填充覆盖成第一项）
+  {
+    const { library } = boot({
+      routes: {
+        '/api/presets': [
+          { id: 'javp', name: 'JAV预设', kind: 'jav' },
+          { id: 'mediap', name: '影视预设', kind: 'media' },
+        ],
+      },
+    });
+    const makeSelect = () => {
+      const node = {
+        _value: '', _innerHTML: '',
+        get value() { return this._value; },
+        set value(next) { this._value = next; },
+      };
+      // 模拟浏览器：重建 options 会把不再存在的选中值清空
+      Object.defineProperty(node, 'innerHTML', {
+        get() { return this._innerHTML || ''; },
+        set(next) {
+          this._innerHTML = next;
+          if (!next.includes(`value="${this._value}"`)) this._value = '';
+        },
+      });
+      return node;
+    };
+
+    const select = makeSelect();
+    await library.internals.fillPresets(select, 'mediap');
+    assert.match(select.innerHTML, /value="mediap"/, '选项应包含目标预设');
+    assert.equal(select.value, 'mediap', '必须选中保存过的预设，而不是第一项');
+
+    // 目标预设不存在时不留空，退回第一个有效项
+    const second = makeSelect();
+    await library.internals.fillPresets(second, 'missing-preset');
+    assert.notEqual(second.value, '', '不该留空');
+    assert.ok(['javp', 'mediap'].includes(second.value), '应退回第一个有效预设');
+  }
+
+  assert.match(library.internals.cardMarkup(film({ scrape_state: 'failed', status: 'partial' })), /data-tone="danger">刮削失败/);    assert.match(library.internals.cardMarkup(film({ status: 'missing' })), /文件已丢失/);
     assert.match(library.internals.cardMarkup(film({ files: ['a.mp4', 'b.mp4', 'c.mp4'] })), /3 个文件/);
     assert.match(library.internals.cardMarkup(film({ detached: 1 })), /已整理/);
     assert.doesNotMatch(library.internals.cardMarkup(film({ detached: 0 })), /已整理/);
@@ -114,6 +183,56 @@ async function main() {
     assert.match(markup, /data-lib-status="all"[^>]*aria-pressed="true"/);
     assert.match(markup, /<strong>4<\/strong><span>资料完整<\/span>/);
     assert.match(markup, /data-lib-status="failed"/);
+  }
+
+  // 2.5) 刮削路径标签：由预设推导，只读展示在媒体库卡片上
+  {
+    const { library } = boot();
+    const state = library.internals.state;
+    state.activeLibraryId = '';
+    state.libraries = [
+      libraryEntry('lib-jav', '正片', [], { scrape_path: { path: 'jav', label: 'JAV', description: '按番号刮削', scrapers: ['javbus'], warnings: [] } }),
+      libraryEntry('lib-film', '华语电影', [], { scrape_path: { path: 'title', label: '电影 / 剧集', description: '按标题刮削', scrapers: ['tmdb'], warnings: [] } }),
+      libraryEntry('lib-mixed', '混合', [], { scrape_path: { path: 'hybrid', label: 'JAV + 电影', description: '', scrapers: ['javbus', 'tmdb'], warnings: [] } }),
+      libraryEntry('lib-none', '未配置', [], { scrape_path: { path: 'none', label: '未配置', description: '', scrapers: [], warnings: ['该预设还没有选择刮削器'] } }),
+    ];
+    const tabs = library.internals.tabsMarkup();
+    // 媒体库卡片只显示「电影 / 剧集 + 文件夹数 + 影片数」，
+    // 刮削路径（JAV / 电影·剧集）属于内部实现，不再暴露给用户
+    assert.doesNotMatch(tabs, /lib-libcard-path/, '不应再显示刮削路径标签');
+    assert.doesNotMatch(tabs, />JAV</, '不应显示 JAV 标记');
+    assert.doesNotMatch(tabs, /电影\/剧集/, '不应显示路径类型标记');
+    assert.match(tabs, /lib-libcard-kind/, '仍保留媒体库类型（电影/剧集）');
+  }
+
+  // 2.6) 刮削按钮：JAV 库无番号提示"填写番号"，电影库直接"刮削"
+  {
+    const { library } = boot();
+    const state = library.internals.state;
+    const noCode = film({ id: 'f-x', dvdid: '', title: '', cover_path: '', status: 'unscraped',
+                          actress: [], runtime: 0, release_date: '', studio: '' });
+    // JAV 库
+    state.libraries = [libraryEntry('lib-jav', '正片', [], {
+      scrape_path: { path: 'jav', label: 'JAV', description: '', scrapers: ['javbus'], warnings: [] },
+    })];
+    state.activeLibraryId = 'lib-jav';
+    assert.match(library.internals.cardMarkup(noCode), /填写番号/, 'JAV 库无番号时提示填写番号');
+    // 电影库：不需要番号
+    state.libraries = [libraryEntry('lib-film', '电影', [], {
+      scrape_path: { path: 'title', label: '电影 / 剧集', description: '', scrapers: ['tmdb'], warnings: [] },
+    })];
+    state.activeLibraryId = 'lib-film';
+    const filmMarkup = library.internals.cardMarkup(noCode);
+    assert.doesNotMatch(filmMarkup, /填写番号/, '电影库不应要求番号');
+    assert.match(filmMarkup, /data-lib-scrape="f-x">刮削</, '电影库直接给刮削按钮');
+  }
+
+  // 2.7) 待确认状态：卡片徽标 + 详情页候选面板
+  {
+    const { library } = boot();
+    const pending = film({ id: 'f-p', scrape_state: 'needs_choice', status: 'partial' });
+    const markup = library.internals.cardMarkup(pending);
+    assert.match(markup, /待确认/, '待确认徽标');
   }
 
   // 3) 查询参数：库、状态、搜索都进 URL；“全部”不发送 status
@@ -154,6 +273,8 @@ async function main() {
     assert.match(tabs, /lib-libcard-count">3</);
     assert.match(tabs, /aria-selected="true"[^>]*data-lib-library="lib-b"/);
     assert.match(tabs, /id="library-create-tab"/);
+    // 没有 scrape_path 时不渲染路径标签（旧接口兼容）
+    assert.doesNotMatch(tabs, /lib-libcard-path/);
     // 文件夹条：显示路径名、数量、可移除按钮
     const folders = library.internals.foldersMarkup();
     assert.match(folders, /1 个文件夹/);
