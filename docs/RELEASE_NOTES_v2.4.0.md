@@ -34,6 +34,6 @@
 
 - Windows：下载本页面的 `JavSP-Web-Next-2.4.0.exe`，保留原 `data` 目录直接替换旧版 exe。
 - Docker：`docker pull ghcr.io/fyy656/javsp-web-next:2.4.0`（或 `:latest`）。
-- Android：本次接口变化不影响安卓客户端 1.0.0 的 JAV 浏览、播放与资料编辑；剧集相关页面在新服务端下不会再有入口。
+- Android：本版同时提供 `JavSP-for-Android-1.0.1.apk`（应用内版本号 1.0.1），已适配本次接口变化；1.0.0 客户端仍可浏览、播放与编辑 JAV 影片资料，剧集相关页面在新服务端下不会再有入口。
 
 本版包含破坏性变更，请先备份 `data` 目录再升级。
