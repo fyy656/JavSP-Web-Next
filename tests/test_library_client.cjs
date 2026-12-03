@@ -103,10 +103,9 @@ async function main() {
     // JAV 卡片显示番号；普通影视没有番号时不能出现孤零零的横杠
     const javCard = library.internals.cardMarkup(film({ dvdid: 'SSIS-001', title: '某部影片' }));
     assert.match(javCard, /<strong class="lib-id">SSIS-001<\/strong>/, 'JAV 卡片显示番号');
-    const movieCard = library.internals.cardMarkup(
-      film({ dvdid: '', title: '花木兰', tmdb_id: '337401' }));
-    assert.doesNotMatch(movieCard, /lib-id/, '电影无番号时不应渲染番号行');
-    assert.doesNotMatch(movieCard, />—</, '不应出现占位横杠');
+    const noCodeCard = library.internals.cardMarkup(film({ dvdid: '', title: '某部影片' }));
+    assert.doesNotMatch(noCodeCard, /lib-id/, '没有番号时不应渲染番号行');
+    assert.doesNotMatch(noCodeCard, />—</, '不应出现占位横杠');
 
     // 1.5) 海报形态：竖版取 cover，横版取 fanart；横版没有独立图时退回封面
   {
@@ -205,36 +204,6 @@ async function main() {
     assert.match(tabs, /lib-libcard-kind/, '仍保留媒体库类型（电影/剧集）');
   }
 
-  // 2.6) 刮削按钮：JAV 库无番号提示"填写番号"，电影库直接"刮削"
-  {
-    const { library } = boot();
-    const state = library.internals.state;
-    const noCode = film({ id: 'f-x', dvdid: '', title: '', cover_path: '', status: 'unscraped',
-                          actress: [], runtime: 0, release_date: '', studio: '' });
-    // JAV 库
-    state.libraries = [libraryEntry('lib-jav', '正片', [], {
-      scrape_path: { path: 'jav', label: 'JAV', description: '', scrapers: ['javbus'], warnings: [] },
-    })];
-    state.activeLibraryId = 'lib-jav';
-    assert.match(library.internals.cardMarkup(noCode), /填写番号/, 'JAV 库无番号时提示填写番号');
-    // 电影库：不需要番号
-    state.libraries = [libraryEntry('lib-film', '电影', [], {
-      scrape_path: { path: 'title', label: '电影 / 剧集', description: '', scrapers: ['tmdb'], warnings: [] },
-    })];
-    state.activeLibraryId = 'lib-film';
-    const filmMarkup = library.internals.cardMarkup(noCode);
-    assert.doesNotMatch(filmMarkup, /填写番号/, '电影库不应要求番号');
-    assert.match(filmMarkup, /data-lib-scrape="f-x">刮削</, '电影库直接给刮削按钮');
-  }
-
-  // 2.7) 待确认状态：卡片徽标 + 详情页候选面板
-  {
-    const { library } = boot();
-    const pending = film({ id: 'f-p', scrape_state: 'needs_choice', status: 'partial' });
-    const markup = library.internals.cardMarkup(pending);
-    assert.match(markup, /待确认/, '待确认徽标');
-  }
-
   // 3) 查询参数：库、状态、搜索都进 URL；“全部”不发送 status
   {
     const { library } = boot();
@@ -269,7 +238,7 @@ async function main() {
     assert.match(tabs, /class="lib-libcard lib-libcard-all"/);
     assert.match(tabs, /class="lib-libcard" type="button" role="tab" draggable="false" title="拖动可调整顺序" aria-selected="false" data-lib-library="lib-a"/);
     assert.match(tabs, /lib-libcard-name">正片</);
-    assert.match(tabs, /lib-libcard-kind">电影</);
+    assert.match(tabs, /lib-libcard-kind">影片库</);
     assert.match(tabs, /lib-libcard-count">3</);
     assert.match(tabs, /aria-selected="true"[^>]*data-lib-library="lib-b"/);
     assert.match(tabs, /id="library-create-tab"/);
@@ -481,7 +450,7 @@ async function main() {
     assert.equal(scrape.body.dvdid, 'NEW-999');
   }
 
-  // 13) 详情页对非管理员隐藏保存能力（仅浏览与刮削）
+  // 13) 资料编辑页对非管理员隐藏保存能力（仅浏览与刮削）
   {
     const { library, element } = boot({
       role: 'operator',
@@ -490,9 +459,45 @@ async function main() {
         '/api/library/films/f-1/nfo': { content: '', path: '', mtime: 0 },
       },
     });
-    await library.open('f-1');
+    await library.open('f-1', { edit: true });
     assert.equal(element('library-film-save').disabled, true);
     assert.equal(element('library-film-scrape').disabled, false);
+  }
+
+  // 13.2) 默认点海报进「查看详情」：只读大图 + 图片墙，不是表单
+  {
+    const { library, element, calls } = boot({
+      role: 'admin',
+      routes: {
+        '/api/library/films/f-1': { film: film({ plot: '剧情简介', actress: ['演员甲'] }) },
+        '/api/library/films/f-1/nfo': { content: '', path: '', mtime: 0 },
+        '/api/library/films/f-1/gallery': { items: [{ name: 'poster.jpg', kind: 'poster', url: '/x/poster.jpg' }] },
+      },
+    });
+    await library.open('f-1');
+    const detail = element('library-jav-detail-content').innerHTML;
+    assert.match(detail, /lib-javdetail/, '应渲染大图详情页');
+    assert.match(detail, /\/api\/library\/films\/f-1\/fanart/, '大图优先用横版 fanart');
+    assert.match(detail, /data-lib-edit="f-1"/, '详情页提供编辑入口');
+    assert.doesNotMatch(detail, /data-lib-field=/, '详情页不应出现输入框');
+    assert.equal(element('library-film-content').innerHTML, '', '默认不填充编辑表单');
+    assert.ok(calls.some((call) => call.url === '/api/library/films/f-1/gallery'), '应拉取图片墙');
+  }
+
+  // 13.3) 详情页只读信息：番号/发行日期/片商可点/女优可点
+  {
+    const { library } = boot({ role: 'admin' });
+    const markup = library.internals.javDetailMarkup(film({
+      dvdid: 'ABC-123', release_date: '2024-05-01', runtime: 120,
+      studio: '示例片商', publisher: '发行商甲', director: '导演甲',
+      plot: '剧情', actress: ['演员甲', '演员乙'],
+    }));
+    assert.match(markup, /ABC-123/);
+    assert.match(markup, /2024-05-01/);
+    assert.match(markup, /120 分钟/);
+    assert.match(markup, /data-lib-studio="示例片商"/, '片商可点');
+    assert.match(markup, /data-lib-actress="演员甲"/, '女优可点');
+    assert.doesNotMatch(markup, /TMDb|IMDb/, 'JAV 详情页不显示外部 ID');
   }
 
   // 13.5) 详情页女优名可点击：跳到该女优的分类影片列表
@@ -515,15 +520,17 @@ async function main() {
         '/api/library/films': filmPage([actressFilm], { total: 2 }),
       },
     });
-    assert.doesNotMatch(library.internals.detailMarkup(film({ actress: [] })), /data-lib-actress/,
-      '没有女优时不渲染跳转链接');
+    // 资料页只负责编辑，女优跳转只在「查看详情」页提供
+    assert.doesNotMatch(library.internals.detailMarkup(film({ actress: ['演员甲'] })), /data-lib-actress/,
+      '资料编辑页不渲染女优跳转');
+    assert.doesNotMatch(library.internals.javDetailMarkup(film({ actress: [] })), /data-lib-actress/,
+      '没有女优时详情页不渲染跳转胶囊');
 
     await library.load();
     await library.open('f-1');
-    const markup = element('library-film-content').innerHTML;
-    assert.match(markup, /查看作品/);
-    assert.match(markup, /class="lib-actress-link"[^>]*data-lib-actress="演员甲"/);
-    assert.match(markup, /class="lib-actress-link"[^>]*data-lib-actress="演员乙"/);
+    const markup = element('library-jav-detail-content').innerHTML;
+    assert.match(markup, /class="lib-javchip"[^>]*data-lib-actress="演员甲"/);
+    assert.match(markup, /class="lib-javchip"[^>]*data-lib-actress="演员乙"/);
 
     listeners.click({
       target: {
@@ -625,7 +632,7 @@ async function main() {
       routes: { '/api/library/films/f-1': { film: filmData }, '/api/library/films/f-1/nfo': { content: '', path: '', mtime: 0 } },
       runtime: { docker: false, local_client: true },
     });
-    await local.library.open('f-1');
+    await local.library.open('f-1', { edit: true });
     const markup = local.element('library-film-content').innerHTML;
     assert.match(markup, /data-lib-reveal="f-1">打开文件所在目录/);
 
@@ -633,7 +640,7 @@ async function main() {
       routes: { '/api/library/films/f-1': { film: filmData }, '/api/library/films/f-1/nfo': { content: '', path: '', mtime: 0 } },
       runtime: { docker: true, local_client: true },
     });
-    await container.library.open('f-1');
+    await container.library.open('f-1', { edit: true });
     assert.doesNotMatch(container.element('library-film-content').innerHTML, /data-lib-reveal/);
 
     // 局域网其它设备：即使不是 Docker 也不能显示（点了会让主机弹窗）
@@ -641,7 +648,7 @@ async function main() {
       routes: { '/api/library/films/f-1': { film: filmData }, '/api/library/films/f-1/nfo': { content: '', path: '', mtime: 0 } },
       runtime: { docker: false, local_client: false },
     });
-    await remote.library.open('f-1');
+    await remote.library.open('f-1', { edit: true });
     assert.doesNotMatch(remote.element('library-film-content').innerHTML, /data-lib-reveal/,
       '非本机客户端不应出现“打开文件所在目录”');
 
@@ -911,204 +918,12 @@ async function main() {
     assert.ok(fs.existsSync(path.join(__dirname, '../javsp_web/web/assets/artplayer.min.js')), 'ArtPlayer 文件要随仓库分发');
   }
 
-  // 剧集库：卡片显示季/集与 NFO 状态，季标签按接口给的季渲染，分集行带集号
-  {
-    const { library, element } = boot();
-    const internals = library.internals;
-    const state = internals.state;
-    state.libraries = [{ id: 'lib-series', name: '剧集库', kind: 'series', preset_id: 'default', folders: [] }];
-    state.activeLibraryId = 'lib-series';
-    assert.equal(internals.activeKind(), 'series');
-    assert.equal(internals.seriesMode(), true);
-
-    const series = {
-      id: 's-1', kind: 'series', title: '风起长林', cover_path: 'D:/poster.jpg', nfo_path: 'D:/tvshow.nfo',
-      season_count: 2, episode_count: 24, updated_at: '2026-11-01T10:00:00+08:00', size_bytes: 2048,
-    };
-    const card = internals.seriesCardMarkup(series);
-    assert.match(card, /风起长林/);
-    assert.match(card, /2 季 · 24 集/, '剧集卡片要显示季数与集数');
-    assert.match(card, /data-tone="success">有 NFO/);
-    assert.match(card, /data-lib-series="s-1"/, '点卡片进入分集');
-    assert.match(card, /data-lib-refresh="s-1"/, '剧集库的按钮是刷新 NFO');
-    assert.doesNotMatch(card, /data-lib-scrape/, '剧集库不联网刮削');
-
-    const noNfo = internals.seriesCardMarkup({ id: 's-2', title: '另一部', cover_path: '', episode_count: 3 });
-    assert.match(noNfo, /data-tone="neutral">无 NFO/);
-    assert.match(noNfo, /还没有分集|3 集/);
-
-    // 季标签来自季接口，不靠分集列表推导（分集是分页的）
-    state.seasons = [{ season: 1, episodes: 12 }, { season: 2, episodes: 12 }, { season: 0, episodes: 2 }];
-    state.seasonFocus = 2;
-    state.films = [
-      { id: 'e-1', season: 1, episode: 1, title: '第一集', cover_path: '' },
-      { id: 'e-2', season: 2, episode: 1, title: '第二季第一集', cover_path: '' },
-      { id: 'e-3', season: 0, episode: 1, title: '特别篇', cover_path: '' },
-    ];
-    const markup = internals.episodesMarkup();
-    assert.match(markup, /data-lib-season="1"[^>]*>第 1 季<span>12<\/span>/);
-    assert.match(markup, /class="lib-tab active" type="button" data-lib-season="2"/, '当前季要高亮');
-    assert.match(markup, /data-lib-season="0">特别篇<span>2<\/span>/, '第 0 季显示为特别篇');
-    assert.match(markup, /S02E01/, '只渲染当前季的分集');
-    assert.doesNotMatch(markup, /S01E01/, '别的季不在这一页');
-    assert.equal(internals.SEASON_LABEL(0), '特别篇');
-    assert.equal(internals.SEASON_LABEL(3), '第 3 季');
-    assert.equal(internals.episodeLabel({ season: 2, episode: 7 }), 'S02E07');
-
-    // 剧集头部（Emby 版式）：大海报 + 标题 + 元信息 + 操作按钮 + 简介
-    state.seriesInfo = { ...series, plot: '这是一段简介', actress: ['演员甲', '演员乙'] };
-    const head = internals.seriesHeaderMarkup();
-    assert.match(head, /<h1 class="lib-hero-title">风起长林<\/h1>/);
-    assert.match(head, /3 季 · 26 集/, '元信息里要带季集统计');
-    assert.match(head, /class="lib-hero-poster"/, '左侧大海报');
-    assert.match(head, /data-lib-series-back/, '返回按钮');
-    assert.match(head, /data-lib-play="e-1">▶ 播放/, '主操作按钮直接播放当前季第一集');
-    assert.match(head, /lib-hero-plot">这是一段简介/, '简介放在头部');
-
-    const strip = internals.episodesMarkup();
-    assert.match(strip, /class="lib-season-head"><h2>第 2 季<\/h2>/, '季标题作为分区标题');
-    assert.match(strip, /id="library-episode-strip"/, '分集是横向滚动条');
-    assert.match(strip, /data-lib-scroll="-1"/);
-    assert.match(strip, /data-lib-scroll="1"/);
-    assert.match(strip, /class="lib-ep-card"/);
-    assert.match(strip, /<span class="lib-ep-no">1<\/span>/, '卡片左上角是集号角标');
-    assert.match(strip, /lib-ep-name">第二季第一集/, '标题压在剧照上');
-    assert.match(strip, /lib-cast-list/, '有演员时显示演职员');
-
-    // 观看进度：只在分集上做标记（看完打勾、看了一部分留进度条），不在播放按钮上写进度
-    const playing = internals.episodeRowMarkup({
-      id: 'e-1', season: 1, episode: 3, title: '第三集',
-      progress: { position: 300, duration: 1800, percent: 16.7, finished: false },
-    });
-    assert.match(playing, /class="lib-ep-progress" style="width:16.7%"/);
-    assert.doesNotMatch(playing, /看到/, '卡片上不写具体时间');
-    assert.doesNotMatch(playing, /lib-ep-done/);
-
-    const done = internals.episodeRowMarkup({
-      id: 'e-2', season: 1, episode: 4, title: '第四集',
-      progress: { position: 1800, duration: 1800, percent: 100, finished: true },
-    });
-    assert.match(done, /lib-ep-done/, '看完的集打勾');
-    assert.doesNotMatch(done, /lib-ep-progress/, '看完的集不再显示进度条');
-
-    state.seriesProgress = { total: 24, watched: 3, resume: { film_id: 'e-9', season: 2, episode: 1, position: 120 } };
-    const resumed = internals.seriesHeaderMarkup();
-    assert.match(resumed, /已看 3\/24 集/);
-    assert.match(resumed, /data-lib-play="e-9">▶ 播放/, '播放按钮只写「播放」，进度不写在按钮上');
-    assert.doesNotMatch(resumed, /继续观看/);
-
-    // 返回按钮要显眼：统一的 lib-back 胶囊按钮，剧集页与分类页都用它
-    assert.match(resumed, /class="lib-back" type="button" data-lib-series-back/, '剧集页返回按钮用 lib-back');
-    state.groupBy = 'year';
-    state.group = '2026';
-    state.groups = [{ key: '2026', label: '2026', count: 6 }];
-    assert.match(internals.groupNavMarkup(), /class="lib-back" type="button" id="library-group-back"/, '分类页返回按钮用 lib-back');
-    state.groupBy = '';
-    state.group = null;
-
-    // 播放器的上一集 / 下一集
-    state.films = [
-      { id: 'e-1', kind: 'episode', season: 1, episode: 1, title: '一' },
-      { id: 'e-2', kind: 'episode', season: 1, episode: 2, title: '二' },
-      { id: 'e-3', kind: 'episode', season: 1, episode: 3, title: '三' },
-    ];
-    state.playingFilmId = 'e-2';
-    assert.equal(internals.episodeNeighbors().prev.id, 'e-1');
-    assert.equal(internals.episodeNeighbors().next.id, 'e-3');
-    state.playingFilmId = 'e-1';
-    assert.equal(internals.episodeNeighbors().prev, null, '第一集没有上一集');
-    state.playingFilmId = 'e-3';
-    assert.equal(internals.episodeNeighbors().next, null, '最后一集没有下一集');
-
-    // 顶栏按钮的可用状态：第一集禁用「上一集」、最后一集禁用「下一集」，电影直接隐藏
-    state.seasons = [{ season: 1, episodes: 3 }];
-    state.seasonFocus = 1;
-    internals.updateEpisodeNav();
-    assert.equal(element('library-player-prev').hidden, false);
-    assert.equal(element('library-player-next').hidden, false);
-    assert.equal(element('library-player-next').disabled, true, '最后一集禁用下一集');
-    state.playingFilmId = 'e-1';
-    internals.updateEpisodeNav();
-    assert.equal(element('library-player-prev').disabled, true, '第一集禁用上一集');
-    state.films = [{ id: 'm-1', kind: 'movie' }];
-    state.playingFilmId = 'm-1';
-    internals.updateEpisodeNav();
-    assert.equal(element('library-player-prev').hidden, true, '电影不显示上一集/下一集');
-
-    // 资料编辑：电影 / 剧集 / 分集三种表单，NFO 根节点提示各不相同
-    const movieForm = internals.detailMarkup(film());
-    assert.match(movieForm, /data-lib-field="dvdid"/, '电影要能改番号');
-    assert.match(movieForm, /根节点是否为 &lt;movie&gt;/);
-
-    const seriesForm = internals.detailMarkup({ ...series, season_count: 2, episode_count: 20 });
-    assert.match(seriesForm, /data-lib-field="title"/);
-    assert.match(seriesForm, /剧名/);
-    assert.doesNotMatch(seriesForm, /data-lib-field="dvdid"/, '剧集没有番号');
-    assert.match(seriesForm, /根节点是否为 &lt;tvshow&gt;/, '剧集写 tvshow.nfo');
-    assert.match(seriesForm, /2 季 · 20 集/);
-
-    const episodeForm = internals.detailMarkup({ ...film(), kind: 'episode', season: 1, episode: 2, title: '第二集' });
-    assert.match(episodeForm, /分集标题/);
-    assert.match(episodeForm, /S01E02/);
-    assert.match(episodeForm, /根节点是否为 &lt;episodedetails&gt;/, '分集写 episodedetails');
-    assert.doesNotMatch(episodeForm, /data-lib-field="dvdid"/);
-
-    // 剧集页与分集卡片上的编辑入口（仅管理员）
-    assert.match(internals.seriesHeaderMarkup(), /data-lib-edit="s-1">编辑资料/);
-    assert.match(internals.episodeRowMarkup({ id: 'e-5', season: 1, episode: 5, title: '五' }),
-      /data-lib-edit="e-5">编辑/);
-
-    // 季资料对话框依赖浏览器 DOMParser，离线环境只能校验入口和元素是否就位
-    const pageHtml = fs.readFileSync(path.join(__dirname, '../javsp_web/web/index.html'), 'utf8');
-    assert.match(pageHtml, /id="library-season-dialog"/, '要有季资料对话框');
-    assert.match(pageHtml, /id="library-player-prev"/, '播放器要有上一集按钮');
-    assert.match(pageHtml, /id="library-player-next"/, '播放器要有下一集按钮');
-    // 建库与设置里都能选类型
-    const page = fs.readFileSync(path.join(__dirname, '../javsp_web/web/index.html'), 'utf8');
-    assert.match(page, /<option value="series">剧集/, '新建媒体库要能选剧集');
-    assert.match(page, /id="library-settings-kind"/, '媒体库设置里要能改类型');
-  }
-
   // 非管理员：看不到改资料 / 刮削 / 刷新入口（服务端也会 403）
   {
     const { library } = boot({ role: 'operator' });
     const internals = library.internals;
     const card = internals.cardMarkup(film());
     assert.doesNotMatch(card, /data-lib-scrape/, '非管理员看不到刮削按钮');
-    internals.state.seriesInfo = { id: 's-1', title: '某剧', cover_path: '' };
-    const head = internals.seriesHeaderMarkup();
-    assert.doesNotMatch(head, /data-lib-edit/, '非管理员看不到编辑资料');
-    assert.doesNotMatch(head, /data-lib-refresh/, '非管理员看不到刷新 NFO');
-    const ep = internals.episodeRowMarkup({ id: 'e-1', season: 1, episode: 1, title: '一' });
-    assert.doesNotMatch(ep, /data-lib-edit/, '非管理员看不到分集编辑');
-  }
-
-  // 剧集详情页：必须铺满整行（不能沿用海报墙的多列网格），返回按钮要在最上面
-  {
-    const { library, element } = boot();
-    const internals = library.internals;
-    const state = internals.state;
-    state.libraries = [{ id: 'lib-series', name: '剧集库', kind: 'series', preset_id: 'default', folders: [] }];
-    state.activeLibraryId = 'lib-series';
-    state.seriesFocus = 's-1';
-    state.seriesInfo = { id: 's-1', title: '风起长林', cover_path: '', size_bytes: 2048 };
-    state.seasons = [{ season: 1, episodes: 2 }];
-    state.seasonFocus = 1;
-    state.films = [
-      { id: 'e-1', season: 1, episode: 1, title: '第一集', cover_path: '' },
-      { id: 'e-2', season: 1, episode: 2, title: '第二集', cover_path: '' },
-    ];
-    internals.render();
-    const grid = element('library-grid');
-    assert.equal(grid.classList.contains('lib-grid--series'), true, '剧集详情页要铺满整行，不能被挤成 168px 的格子');
-    assert.match(grid.innerHTML, /data-lib-series-back/, '剧集页必须有返回按钮');
-    assert.ok(grid.innerHTML.indexOf('data-lib-series-back') < grid.innerHTML.indexOf('<h2>'),
-      '返回按钮要在标题之前，别被内容挤到看不见');
-
-    // 回到剧集列表后恢复海报墙
-    state.seriesFocus = '';
-    internals.render();
-    assert.equal(grid.classList.contains('lib-grid--series'), false);
   }
 
   console.log('library client tests passed');

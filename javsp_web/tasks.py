@@ -288,7 +288,7 @@ def _preset_task_concurrency(preset_id: str) -> int:
 def _flatten_preset_scrapers(crawler: dict) -> list[str]:
     """读取预设声明的刮削器有序列表。
 
-    新格式：`crawler.scrapers: [javbus, javdb, tmdb]`（扁平、默认空）
+    新格式：`crawler.scrapers: [javbus, javdb]`（扁平、默认空）
     旧格式：`crawler.selection: {normal: [...], fc2: [...]}` → 合并成一个列表
     """
     if not isinstance(crawler, dict):
@@ -1375,9 +1375,6 @@ def create_task(
     input_files: list[str] | None = None,
     forced_avid: str | None = None,
     library_film_id: str | None = None,
-    external_ids: dict | None = None,
-    is_series: bool = False,
-    title_hint: str | None = None,
     _snapshot: tuple[dict, dict] | None = None,
     _defer: bool = False,
 ) -> dict:
@@ -1426,91 +1423,12 @@ def create_task(
     task["config_path"] = str(config_path)
     task["preset_id"] = preset_id
     task["preset_name"] = preset_name
-    # 刮削路径由预设决定（jav / title / hybrid / none），运行时据此分派执行器
-    try:
-        from . import scrapers as scraper_registry
-        resolved = scraper_registry.resolve_path(preset_id)
-        task["scrape_path"] = resolved["path"]
-        task["scrape_query"] = _query_for_task(input_directory, selected, forced_avid,
-                                               external_ids, is_series, title_hint)
-    except Exception:  # noqa: BLE001 - 推导失败时保持 JAV 引擎的既有行为
-        task["scrape_path"] = "jav"
-        task["scrape_query"] = None
     _logs[task_id] = [f"任务已排队: {input_directory}"]
     task["log_tail"] = list(_logs[task_id])
     if not _defer:
         _persist(task)
         _enqueue_task(task)
     return task
-
-
-def _query_for_task(input_directory: str, input_files: list[str] | None,
-                    forced_avid: str | None, external_ids: dict | None = None,
-                    is_series: bool = False, title_hint: str | None = None) -> dict | None:
-    """为标题路径准备查询上下文（番号 / 标题 / 年份 / 外部 ID）。
-
-    title_hint 是用户在资料页确认过的标题：它比文件名推测更可信，优先使用。
-    失败时返回 None —— 调用方会退回 JAV 引擎的既有行为。
-    """
-    try:
-        from . import scrape_plan
-    except ImportError:
-        return None
-    try:
-        path = Path(str(input_directory or ""))
-        video = Path(input_files[0]) if input_files else path
-        # 只有「真实存在的文件」才按文件处理：目录名常带点（DDP2.0-ZmWeb），
-        # 用 suffix 判断会把剧集目录误当成文件，结果取到了上一级文件夹名。
-        is_file = video.is_file()
-        directory = video.parent if is_file else video
-        # 剧集：任务目录本身就是「一部剧」的目录，标题取它的目录名。
-        if is_series:
-            query = scrape_plan.detect_series_query(
-                nfo=None, series_dir=directory,
-                root_path=None, external_id=external_ids)
-            if not query.get("title"):
-                query["title"] = scrape_plan.strip_year(
-                    scrape_plan.clean_filename(directory.name))
-                query["title_source"] = "directory"
-            hint = str(title_hint or "").strip()
-            if hint:
-                query["title"] = hint
-                query["title_source"] = "manual"
-            return query
-        # 任务目录本身通常就是影片目录；NFO 交给 scrape_plan 的调用方按需补充
-        query = scrape_plan.detect_query(
-            nfo=None,
-            directory=directory,
-            video=video,
-            root_path=str(path) if not is_file else None,
-            code=str(forced_avid or ""),
-        )
-        # 标题路径不认番号：即使文件名里被识别出番号，也要有可搜索的标题兜底
-        if not query.get("title"):
-            fallback = scrape_plan.strip_year(scrape_plan.clean_filename(video.stem))
-            if fallback:
-                query["title"] = fallback
-                query["title_source"] = query.get("title_source") or "filename"
-            if not query.get("year"):
-                query["year"] = scrape_plan.extract_year(video.stem)
-        # 用户在资料页确认/改过的标题优先于文件名推测
-        hint = str(title_hint or "").strip()
-        if hint:
-            query["title"] = hint
-            query["title_source"] = "manual"
-            if not query.get("year"):
-                query["year"] = scrape_plan.extract_year(hint)
-        # 用户从候选面板选定的外部 ID 优先于标题搜索
-        if external_ids:
-            merged = {k: v for k, v in (query.get("external_id") or {}).items() if v}
-            for key in ("tmdb", "imdb"):
-                value = str(external_ids.get(key) or "").strip()
-                if value:
-                    merged[key] = value
-            query["external_id"] = merged
-        return query
-    except Exception:  # noqa: BLE001 - 推导失败不影响任务创建
-        return None
 
 
 def retry_task(task_id: str) -> str:
@@ -1711,95 +1629,6 @@ def _prepare_tasks(
 scrape_logger = _get_logger("scrape")
 
 
-def _run_native_task(task: dict) -> None:
-    """标题路径任务：在主进程内并发调用刮削器，不经过 vendor 引擎。
-
-    结果写入任务记录；NFO 由 library_store 在任务结束后按任务结果重建
-    （与 JAV 路径同一套 NFO 写入逻辑）。
-    """
-    import time as _time
-
-    from . import native_scrape, scrapers as scraper_registry
-
-    task_id = task["id"]
-    started = _time.monotonic()
-    try:
-        query = task.get("scrape_query") or {}
-        if not query.get("title") and not query.get("external_id"):
-            raise ValueError("无法确定要搜索的标题：请确认文件名或目录名")
-        preset = get_preset(task.get("preset_id") or "default") or {}
-        crawler = (preset.get("form") or {}).get("crawler") if isinstance(preset.get("form"), dict) else {}
-        crawler = crawler if isinstance(crawler, dict) else {}
-        chosen = crawler.get("scrapers") if isinstance(crawler.get("scrapers"), list) else []
-        disabled = get_disabled_built_in_crawlers()
-        nodes = [{"name": str(name)}
-                 for name in chosen if str(name).strip() and str(name) not in disabled]
-        if not nodes:
-            raise ValueError("该预设没有可用的刮削器")
-
-        _logs.setdefault(task_id, []).append(
-            f"按标题刮削：{query.get('title') or '(已知 ID)'}"
-            + (f"（{query.get('year')}）" if query.get("year") else "")
-            + f"，来源={query.get('title_source') or 'external_id'}")
-        _persist(task)
-
-        outcome = native_scrape.scrape_by_query(query, nodes)
-        data = outcome.get("data") or {}
-        errors = outcome.get("errors") or {}
-        if errors:
-            for name, message in errors.items():
-                _logs.setdefault(task_id, []).append(f"刮削器 {name} 失败：{message}")
-        if not outcome.get("ok"):
-            raise ValueError(outcome.get("message") or "所有刮削器都没有返回可用资料")
-
-        task["scraped_data"] = {key: value for key, value in data.items() if not key.startswith("_")}
-        task["scraped_sources"] = data.get("_field_sources") or outcome.get("sources") or {}
-        filled = [key for key, value in task["scraped_data"].items()
-                  if value not in (None, "", [], {})]
-        _logs.setdefault(task_id, []).append(f"已取得资料：{len(filled)} 项")
-        for key in ("title", "tmdb_id", "imdb_id", "publish_date", "cover"):
-            if task["scraped_data"].get(key):
-                _logs.setdefault(task_id, []).append(
-                    f"  {key}: {str(task['scraped_data'][key])[:80]}")
-        # 有多个候选时不算失败：资料已经抓到，但要让用户确认选的是哪一部
-        candidates = outcome.get("candidates") or []
-        task["scrape_candidates"] = candidates
-        if outcome.get("ambiguous") and candidates:
-            task["status"] = "needs_choice"
-            task["error"] = None
-            task["finished_at"] = now_iso()
-            task["return_code"] = 0
-            _logs.setdefault(task_id, []).append(
-                f"搜索到 {len(candidates)} 条可能的结果，请确认是哪一部")
-            scrape_logger.info("标题刮削待确认: 任务=%s 候选=%s", task_id, len(candidates))
-        else:
-            task["status"] = "succeeded"
-            task["error"] = None
-            task["finished_at"] = now_iso()
-            task["return_code"] = 0
-            task["scrape_path"] = "title"
-            scrape_logger.info("标题刮削完成: 任务=%s 字段=%s 用时=%.1f 秒",
-                               task_id, len(filled), _time.monotonic() - started)
-    except Exception as exc:  # noqa: BLE001 - 任务失败要落到任务记录里
-        task["status"] = "failed"
-        task["error"] = str(exc) or exc.__class__.__name__
-        task["finished_at"] = now_iso()
-        task["return_code"] = 1
-        _logs.setdefault(task_id, []).append(f"刮削失败：{task['error']}")
-        scrape_logger.error("标题刮削失败: 任务=%s 原因=%s", task_id, exc)
-    finally:
-        task["log_tail"] = _clean_log_lines(_logs.get(task_id) or [])[-_MAX_LOG_LINES:]
-        _persist(task)
-        if task.get("library_film_id"):
-            try:
-                from . import library_store
-                library_store.refresh_film_after_task(
-                    str(task["library_film_id"]), task.get("status") or "",
-                    task.get("error") or "", task)
-            except Exception:  # noqa: BLE001 - 回写失败不该覆盖任务状态
-                scrape_logger.exception("标题刮削结果回写媒体库失败: 任务=%s", task_id)
-
-
 def _run_task(task: dict) -> None:
     if task.get("task_type") == "scan":
         from .task_scans import run_scan
@@ -1818,13 +1647,9 @@ def _run_task(task: dict) -> None:
     task["started_at"] = now_iso()
     _persist(task)
     label = str(task.get("forced_avid") or task.get("input_directory") or task.get("id") or "")
-    scrape_logger.info("刮削开始: %s 任务=%s 并发=%s 路径=%s", label, task.get("id"),
-                       task.get("concurrency") or 1, task.get("scrape_path") or "jav")
+    scrape_logger.info("刮削开始: %s 任务=%s 并发=%s", label, task.get("id"),
+                       task.get("concurrency") or 1)
     started_at = time.monotonic()
-    # 标题路径（普通电影 / 剧集）不经过 vendor 引擎，由主进程内的原生执行器完成
-    if task.get("scrape_path") == "title":
-        _run_native_task(task)
-        return
     command = [sys.executable, "--run-javsp", "-c", task["config_path"]] if IS_FROZEN else [sys.executable, "-m", "javsp", "-c", task["config_path"]]
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join((str(CUSTOM_CRAWLERS_DIR), str(VENDOR_DIR), str(Path(__file__).resolve().parent.parent), env.get("PYTHONPATH", "")))

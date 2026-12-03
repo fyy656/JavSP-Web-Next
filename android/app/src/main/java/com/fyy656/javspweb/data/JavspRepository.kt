@@ -16,7 +16,6 @@ import com.fyy656.javspweb.data.model.ProgressRequest
 import com.fyy656.javspweb.data.model.Scan
 import com.fyy656.javspweb.data.model.ScrapeRequest
 import com.fyy656.javspweb.data.model.ScrapeResponse
-import com.fyy656.javspweb.data.model.SeriesSeasonsResponse
 
 class JavspRepository(private val client: ApiClient) {
 
@@ -48,8 +47,8 @@ class JavspRepository(private val client: ApiClient) {
             status = status,
             query = query,
             kind = kind,
-        groupBy = groupBy,
-        group = group,
+            groupBy = groupBy,
+            group = group,
             parent = parent,
             season = season,
             sort = sort,
@@ -60,9 +59,6 @@ class JavspRepository(private val client: ApiClient) {
     }
 
     suspend fun film(id: String): Film = apiCall { client.api.film(id) }.film
-
-    suspend fun seriesSeasons(id: String): SeriesSeasonsResponse =
-        apiCall { client.api.seriesSeasons(id) }
 
     suspend fun startScan(libraryId: String): Scan =
         apiCall { client.api.scan(libraryId) }.scan

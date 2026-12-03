@@ -45,22 +45,6 @@ class DetailViewModel(private val app: JavspApp) : ViewModel() {
             try {
                 val film = repo.film(filmId)
                 _state.update { it.copy(loading = false, film = film, dvdIdInput = film.dvdid) }
-                if (film.isSeries) {
-                    val info = repo.seriesSeasons(filmId)
-                    // 有续看记录时直接定位到那一季，保证分集列表里能找到它
-                    val resumeSeason = info.progress.resume?.season
-                    val firstSeason = resumeSeason
-                        ?: info.seasons.firstOrNull()?.season
-                        ?: 1
-                    _state.update {
-                        it.copy(
-                            seasons = info.seasons,
-                            seasonFocus = firstSeason,
-                            seriesProgress = info.progress,
-                        )
-                    }
-                    loadEpisodes(filmId, firstSeason)
-                }
             } catch (e: Exception) {
                 _state.update { it.copy(loading = false, error = e.message ?: "加载失败") }
             }

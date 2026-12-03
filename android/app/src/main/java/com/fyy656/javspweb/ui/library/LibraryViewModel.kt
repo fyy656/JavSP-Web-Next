@@ -169,12 +169,8 @@ class LibraryViewModel(private val app: JavspApp) : ViewModel() {
         return _state.value.libraries.firstOrNull { it.id == id }
     }
 
-    /**
-     * 影片墙的 kind 规则与服务端一致：
-     * - 剧集库只列 series；点进去再看季/分集
-     * - 其余（成人/电影）列非 episode 条目
-     */
-    private fun queryKind(lib: Library?): String = if (lib?.kind == "series") "series" else ""
+    /** 服务端只索引影片：影片墙不再按条目类型筛选。 */
+    private fun queryKind(lib: Library?): String = ""
 
     private fun loadFirstPage() {
         pollJob?.cancel()

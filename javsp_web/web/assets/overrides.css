@@ -824,25 +824,6 @@ html[data-privacy-mode="1"] .overview-cover:hover .library-artwork img,html[data
 .lib-libcard.active .lib-libcard-kind { background: var(--surface); color: var(--accent-ink); }
 /* 刮削路径：由预设推导，只读展示 */
 
-/* ---------------------------------------------------------------------------
-   候选面板：标题搜索命中多条时，让用户确认是哪一部（JAV 与电影共用）
-   --------------------------------------------------------------------------- */
-.lib-choice-hint { margin: 6px 0 0; color: var(--warning); font-size: 12px; font-weight: 600; }
-.lib-candidates { margin: 0 0 14px; padding: 12px; border: 1px solid var(--warning-border); border-radius: 8px; background: var(--warning-soft); }
-.lib-candidates-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
-.lib-candidates-head strong { display: block; color: var(--text); font-size: 13px; }
-.lib-candidates-head span { display: block; margin-top: 2px; font-size: 11px; }
-.lib-candidates-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; max-height: 340px; overflow: auto; }
-.lib-candidate { display: flex; align-items: center; gap: 10px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
-.lib-candidate.selected { border-color: var(--success-border); background: var(--success-hover); }
-.lib-candidate-poster { width: 42px; height: 63px; flex: 0 0 42px; border-radius: 4px; object-fit: cover; background: var(--surface-muted); }
-.lib-candidate-poster--empty { display: grid; place-items: center; color: var(--text-faint); font-size: 10px; }
-.lib-candidate-body { display: grid; gap: 2px; min-width: 0; flex: 1; }
-.lib-candidate-body strong { font-size: 13px; color: var(--text); }
-.lib-candidate-body small { font-size: 11px; line-height: 1.4; }
-.lib-candidate-plot { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.lib-candidate-meta { color: var(--text-muted); font: 11px ui-monospace, monospace; }
-.lib-candidate-score { color: var(--warning); margin-left: 6px; }
 .lib-libcard-count { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 700; }
 .lib-libcard-add { min-width: 0; align-items: center; justify-content: center; padding: 10px 16px; border-style: dashed; background: transparent; color: var(--text-muted); font-size: 13px; font-weight: 600; cursor: pointer; }
 .lib-libcard-add::before { display: none; }
@@ -984,51 +965,79 @@ html[data-privacy-mode="1"] .lib-detail-cover img { filter: blur(14px); transfor
 @media (hover: none) { .lib-cover-play { opacity: 1; background: transparent; } .lib-cover-play span { width: 44px; height: 44px; font-size: 18px; } }
 .lib-player-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; }
 
-/* 剧集库（Emby 版式）：大海报头部 + 横向分集卡片 + 演职员 */
-.lib-grid--series { display: block; }
-.lib-back { justify-self: start; display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border: 1px solid var(--accent-border); border-radius: 999px; background: var(--accent-soft); color: var(--accent-ink); font-size: 13px; font-weight: 600; cursor: pointer; transition: background .16s ease, border-color .16s ease; }
-.lib-back:hover { background: var(--accent-border-pale); border-color: var(--accent); }
-.lib-hero { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; align-items: start; margin: 0 0 24px; }
-.lib-hero-poster { display: grid; place-items: center; aspect-ratio: 2 / 3; overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-muted); }
-.lib-hero-poster img { width: 100%; height: 100%; object-fit: cover; }
-.lib-hero-main { display: grid; gap: 10px; align-content: start; min-width: 0; }
-.lib-hero-title { margin: 0; font-size: 28px; line-height: 1.25; }
-.lib-hero-meta { margin: 0; color: var(--text-muted); font-size: 13px; }
-.lib-hero-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.lib-hero-plot { max-height: 7.2em; margin: 2px 0 0; overflow: auto; color: var(--text-secondary); font-size: 13px; line-height: 1.7; }
-.lib-season-head { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin: 0 0 12px; }
-.lib-season-head h2 { margin: 0; font-size: 17px; }
-.lib-season-head .lib-season-tabs { margin: 0; }
-.lib-strip-wrap { position: relative; }
-.lib-strip { display: flex; gap: 12px; overflow-x: auto; padding: 2px 2px 10px; scroll-behavior: smooth; scroll-snap-type: x proximity; }
-.lib-ep-card { flex: 0 0 260px; display: grid; gap: 6px; align-content: start; scroll-snap-align: start; }
-.lib-ep-thumb { position: relative; display: block; width: 100%; aspect-ratio: 16 / 9; padding: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-muted); cursor: pointer; }
-.lib-ep-thumb img { width: 100%; height: 100%; object-fit: cover; }
-.lib-ep-no { position: absolute; left: 8px; top: 8px; padding: 1px 8px; border-radius: 999px; background: #000000a6 /* theme: fixed */; color: #fff /* theme: fixed */; font-size: 12px; font-weight: 700; }
-.lib-ep-name { position: absolute; left: 0; right: 0; bottom: 0; padding: 22px 9px 7px; overflow: hidden; background: linear-gradient(transparent, #000000cc) /* theme: fixed */; color: #fff /* theme: fixed */; font-size: 13px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
-.lib-ep-meta { margin: 0; color: var(--text-muted); font-size: 12px; }
-.lib-ep-edit { margin-left: 8px; padding: 0 7px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text-secondary); font-size: 11px; cursor: pointer; }
-.lib-ep-edit:hover { border-color: var(--accent-border); color: var(--accent-ink); }
-.lib-ep-progress { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--accent); }
-.lib-ep-done { position: absolute; right: 8px; top: 8px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--success); color: var(--surface); font-size: 12px; font-weight: 700; }
-.lib-ep-plot { display: -webkit-box; margin: 0; overflow: hidden; color: var(--text-secondary); font-size: 12px; line-height: 1.5; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.lib-strip-nav { position: absolute; top: 34%; z-index: 1; display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid var(--border); border-radius: 50%; background: var(--surface); color: var(--text); font-size: 20px; line-height: 1; cursor: pointer; opacity: 0; transition: opacity .16s ease; }
-.lib-strip-wrap:hover .lib-strip-nav, .lib-strip-nav:focus-visible { opacity: 1; }
-.lib-strip-nav--prev { left: -12px; }
-.lib-strip-nav--next { right: -12px; }
-.lib-cast { margin: 22px 0 0; }
-.lib-cast h2 { margin: 0 0 10px; font-size: 17px; }
-.lib-cast-list { display: flex; gap: 14px; overflow-x: auto; padding-bottom: 6px; }
-.lib-cast-item { flex: 0 0 92px; display: grid; gap: 6px; justify-items: center; text-align: center; }
-.lib-cast-avatar { display: grid; place-items: center; width: 72px; height: 72px; border-radius: 50%; background: var(--surface-muted); color: var(--text-secondary); font-size: 24px; font-weight: 700; }
-.lib-cast-name { max-width: 92px; overflow: hidden; color: var(--text-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 640px) {
-  .lib-hero { grid-template-columns: 116px minmax(0, 1fr); gap: 14px; }
-  .lib-hero-title { font-size: 20px; }
-  .lib-ep-card { flex-basis: 200px; }
-  .lib-strip-nav { display: none; }
+/* ---------------------------------------------------------------------------
+   JAV 影片详情页：大图 + 信息 + 播放 + 跳转（只读展示，编辑另开资料页）
+   —— 点海报进入这里，不直接进表单
+--------------------------------------------------------------------------- */
+.library-jav-detail-dialog { width: min(1360px, calc(100vw - 28px)); }
+.library-jav-detail-dialog .dialog-content { padding: 0; max-height: 86vh; overflow-y: auto; }
+/* 信息区与图片墙都要撑满对话框：.dialog-content 是 grid，子项默认 min-width:auto 会被内容压窄 */
+.library-jav-detail-dialog .dialog-content > * { min-width: 0; }
+.lib-javdetail { display: grid; gap: 24px; padding: 24px; grid-template-columns: minmax(0, 1.75fr) minmax(320px, 1fr); align-items: start; }
+.lib-javdetail-hero { position: relative; overflow: hidden; border-radius: 14px; background: var(--surface-muted); aspect-ratio: 16 / 9; }
+.lib-javdetail-hero img { width: 100%; height: 100%; object-fit: cover; display: block; cursor: zoom-in; }
+.lib-javhero-empty { display: grid; place-items: center; width: 100%; height: 100%; color: var(--text-muted); font-size: 13px; }
+/* 播放按钮默认半隐，hover 才完全显现，避免遮挡封面 */
+.lib-javdetail-play { position: absolute; left: 50%; top: 50%; width: 72px; height: 72px; transform: translate(-50%, -50%); display: grid; place-items: center; border: 0; border-radius: 50%; background: #000000a6 /* theme: fixed */; color: #fff /* theme: fixed */; font-size: 28px; cursor: pointer; opacity: .75; transition: opacity .15s ease, background .15s ease; }
+.lib-javdetail-hero:hover .lib-javdetail-play { opacity: 1; background: #000000d9 /* theme: fixed */; }
+.lib-javdetail-badge { position: absolute; top: 12px; left: 12px; }
+.lib-javdetail-side { display: grid; gap: 16px; align-content: start; min-width: 0; }
+.lib-javdetail-title { display: grid; gap: 4px; }
+.lib-javdetail-title strong { font-size: 18px; letter-spacing: .02em; }
+.lib-javdetail-title span { font-size: 13px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.lib-javdetail-headline { font-size: 20px; line-height: 1.35; overflow-wrap: anywhere; }
+.lib-javrows { margin: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.lib-javrow { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 12px; padding: 8px 12px; font-size: 13px; }
+.lib-javrow + .lib-javrow { border-top: 1px solid var(--border); }
+.lib-javrow dt { color: var(--text-muted); }
+.lib-javrow dd { margin: 0; overflow-wrap: anywhere; }
+.lib-javsection h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+.lib-javplot { margin: 0; font-size: 13px; line-height: 1.7; color: var(--text-secondary); max-height: 7.5em; overflow: auto; }
+.lib-javchips { display: flex; flex-wrap: wrap; gap: 6px; }
+.lib-javchip { padding: 3px 10px; border: 1px solid var(--accent-border); border-radius: 999px; background: var(--accent-soft); color: var(--accent-ink); font-size: 12px; cursor: pointer; }
+.lib-javchip:hover { border-color: var(--accent); }
+.lib-javdetail-actions { display: flex; gap: 8px; padding-top: 4px; }
+.lib-javdetail-actions .button { flex: 1 1 0; justify-content: center; }
+/* 片商：与女优胶囊区分，走文字链样式 */
+.lib-javlink { padding: 0; border: 0; background: none; color: var(--accent-ink); font: inherit; text-align: left; cursor: pointer; text-decoration: underline; text-decoration-color: var(--accent-border); text-underline-offset: 2px; overflow-wrap: anywhere; }
+.lib-javlink:hover { text-decoration-color: var(--accent); }
+@media (max-width: 860px) {
+  .lib-javdetail { grid-template-columns: 1fr; gap: 16px; padding: 16px; }
 }
 
+/* 图片墙：竖版/横版/剧照混排，固定格子 + cover，避免比例冲突 */
+#library-jav-detail-gallery { padding: 0 24px 24px; min-width: 0; width: 100%; }
+.lib-gallery { min-width: 0; }
+.lib-gallery h3 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+.lib-gallery h3 .muted { font-weight: 400; margin-left: 4px; }
+.lib-gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; min-width: 0; }
+.lib-gallery-item { position: relative; display: block; padding: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface-muted); cursor: zoom-in; aspect-ratio: 16 / 10; transition: border-color .15s ease, transform .15s ease; }
+.lib-gallery-item:hover { border-color: var(--accent); transform: translateY(-1px); }
+.lib-gallery-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.lib-gallery-kind { position: absolute; left: 6px; bottom: 6px; padding: 1px 7px; border-radius: 999px; background: #000000a6 /* theme: fixed */; color: #fff /* theme: fixed */; font-size: 11px; font-weight: 600; }
+@media (max-width: 860px) {
+  #library-jav-detail-gallery { padding: 0 16px 16px; }
+  .lib-gallery-grid { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
+}
+
+/* 全屏看图：黑底铺满视口，图片按比例完整显示。
+   不能继承 .app-dialog 的 width:min(480px,…)，否则横图被压成窄条并出现横向滚动条。 */
+.library-image-zoom {
+  width: 100vw; max-width: 100vw;
+  height: 100vh; max-height: 100vh;
+  padding: 0; border: 0; background: transparent;
+  overflow: hidden; margin: 0; top: 0; left: 0; box-sizing: border-box;
+}
+.library-image-zoom::backdrop { background: #000000e6 /* theme: fixed */; }
+.lib-zoom-body { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; box-sizing: border-box; overflow: hidden; }
+/* 同时限制宽和高、保持比例，图片一定完整落在视口内 */
+.lib-zoom-body img { max-width: calc(100vw - 32px); max-height: calc(100vh - 72px); width: auto; height: auto; object-fit: contain; display: block; cursor: zoom-out; }
+.lib-zoom-body span { color: #ffffffb3 /* theme: fixed */; font-size: 12px; flex: none; }
+.lib-zoom-close { position: fixed; right: 20px; top: 16px; width: 40px; height: 40px; border: 0; border-radius: 50%; background: #ffffff26 /* theme: fixed */; color: #fff /* theme: fixed */; font-size: 24px; line-height: 1; cursor: pointer; }
+.lib-zoom-close:hover { background: #ffffff42 /* theme: fixed */; }
+
+.lib-back { justify-self: start; display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border: 1px solid var(--accent-border); border-radius: 999px; background: var(--accent-soft); color: var(--accent-ink); font-size: 13px; font-weight: 600; cursor: pointer; transition: background .16s ease, border-color .16s ease; }
+.lib-back:hover { background: var(--accent-border-pale); border-color: var(--accent); }
 /* ---------------------------------------------------------------------------
    刮削器管理（搭积木）
    --------------------------------------------------------------------------- */

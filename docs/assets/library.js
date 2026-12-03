@@ -82,9 +82,6 @@
     libraries: [], activeLibraryId: '', films: [], total: 0, stats: {}, offset: 0,
     status: 'all', query: '', sort: 'updated', groupBy: '', group: null, groupMode: readGroupMode(), posterTier: readPosterTier(), posterShape: readPosterShape(), groups: [],
     groupsVisible: GROUP_PAGE, librariesFresh: false, playingFilmId: '', previousFilmId: '', playerSwitching: false,
-    // 剧集库：点进某部剧后只看它的分集；季列表单独取（分集是分页的）
-    seriesFocus: '', seriesInfo: null, seasons: [], seasonFocus: 0, seriesProgress: null,
-    seasonTarget: 1, seasonNfo: null,
     allCount: 0, allCovers: [],
     loading: false, loaded: false, active: null, nfo: null, pollTimer: null, busy: false,
   };
@@ -133,16 +130,7 @@
 
   const activeLibrary = () => state.libraries.find((item) => item.id === state.activeLibraryId) || null;
 
-  /** 当前媒体库是否只按番号刮削（jav 路径）。标题路径不需要番号。 */
-  function libraryNeedsCode() {
-    const library = activeLibrary();
-    const path = library && library.scrape_path;
-    return !path || path.path === 'jav';
-  }
   const folders = () => activeLibrary()?.folders || [];
-  /** 当前库类型：movie（一个目录一部片）/ series（底层目录一部剧） */
-  const activeKind = () => (activeLibrary()?.kind || 'movie');
-  const seriesMode = () => !libraryIsAll() && activeKind() === 'series';
 
   function folderLabel(folder) {
     const name = String(folder.name || '').trim();
@@ -152,7 +140,6 @@
 
   function toneFor(film) {
     if (film.scrape_state === 'queued' || film.scrape_state === 'running') return { label: '刮削中', tone: 'info' };
-    if (film.scrape_state === 'needs_choice') return { label: '待确认', tone: 'warning' };
     if (film.scrape_state === 'failed' && film.status !== 'complete') return { label: '刮削失败', tone: 'danger' };
     return STATUS[film.status] || STATUS.unscraped;
   }
@@ -182,10 +169,6 @@
     return state.libraries.reduce((sum, library) => sum + (library.film_count || 0), 0);
   }
 
-  function libraryKindLabel(kind) {
-    return kind === 'series' ? '剧集' : '电影';
-  }
-
   /** 顶部媒体库栏：横向滚动的卡片，当前库用高亮底 + 左侧色条突出；整张卡片是拖拽把手。 */
   function tabsMarkup() {
     const cards = [];
@@ -204,7 +187,7 @@
       cards.push(`<button class="lib-libcard${active ? ' active' : ''}" type="button" role="tab" draggable="false" `
         + `title="拖动可调整顺序" aria-selected="${active}" data-lib-library="${escape(library.id)}">`
         + `<span class="lib-libcard-name">${escape(library.name)}</span>`
-        + `<span class="lib-libcard-meta"><span class="lib-libcard-kind">${libraryKindLabel(library.kind)}</span>`
+        + `<span class="lib-libcard-meta"><span class="lib-libcard-kind">影片库</span>`
         + `<span>${folders} 个文件夹</span>`
         + `<span class="lib-libcard-count">${library.film_count || 0}</span></span>`
         + '</button>');
@@ -553,7 +536,7 @@
         ? '<span class="muted">刮削中</span>' : '')
       : film.scrape_state === 'queued' || film.scrape_state === 'running'
         ? '<button class="button small" type="button" disabled>刮削中</button>'
-        : film.dvdid || !libraryNeedsCode()
+        : film.dvdid
           ? `<button class="button small secondary" type="button" data-lib-scrape="${escape(film.id)}">刮削</button>`
           : `<button class="button small secondary" type="button" data-lib-scrape="${escape(film.id)}">填写番号</button>`;
     return `<article class="lib-card" data-lib-film="${escape(film.id)}">
@@ -566,141 +549,12 @@
         <span class="lib-title" title="${escape(displayName(film))}">${escape(title)}</span>
         <small class="lib-meta">${escape(meta)}</small>
       </div>
-      <div class="lib-actions">${action}<button class="button small" type="button" data-lib-open="${escape(film.id)}" title="编辑番号等资料">资料</button></div>
+      <div class="lib-actions">${action}<button class="button small" type="button" data-lib-edit="${escape(film.id)}" title="编辑番号等资料">资料</button></div>
     </article>`;
   }
 
-  // ------------------------------------------------------------------ 剧集库
-  const SEASON_LABEL = (season) => (Number(season) === 0 ? '特别篇' : `第 ${season} 季`);
   const coverUrl = (film) => `/api/library/films/${encodeURIComponent(film.id)}/cover?v=${encodeURIComponent(film.updated_at || '')}`;
-  const episodeLabel = (film) => `S${String(film.season || 0).padStart(2, '0')}E${String(film.episode || 0).padStart(2, '0')}`;
-
-  /** 剧集卡片：海报 + 剧名 + N 季 M 集（剧集库不刮削，只反映有没有 NFO） */
-  function seriesCardMarkup(film) {
-    const cover = hasPoster(film)
-      ? `<img loading="lazy" alt="" src="${posterUrl(film)}" onerror="this.closest('.lib-cover').classList.add('lib-cover--empty');this.remove()">`
-      : '';
-    const counts = [film.season_count ? `${film.season_count} 季` : '',
-      film.episode_count ? `${film.episode_count} 集` : ''].filter(Boolean).join(' · ');
-    const badge = film.nfo_path ? { label: '有 NFO', tone: 'success' } : { label: '无 NFO', tone: 'neutral' };
-    return `<article class="lib-card" data-lib-film="${escape(film.id)}">
-      <div class="lib-cover-wrap">
-        <button class="lib-cover${cover ? '' : ' lib-cover--empty'}" type="button" data-lib-series="${escape(film.id)}" aria-label="打开 ${escape(film.title || '剧集')}">
-          ${cover}${cover ? '' : `<span class="lib-cover-text">${escape(film.title || '剧集')}</span>`}<span class="lib-badge" data-tone="${badge.tone}">${badge.label}</span>
-        </button>
-      </div>
-      <div class="lib-info">
-        <strong class="lib-id">${escape(film.title || '剧集')}</strong>
-        <small class="lib-meta">${escape(counts || '还没有分集')}</small>
-      </div>
-      <div class="lib-actions">
-        ${isAdmin() ? `<button class="button small secondary" type="button" data-lib-refresh="${escape(film.id)}">刷新</button>` : ''}
-        <button class="button small" type="button" data-lib-series="${escape(film.id)}">分集</button>
-      </div>
-    </article>`;
-  }
-
-  /** 分集卡片（Emby 风格）：16:9 剧照 + 集号角标 + 标题压图 + 观看进度条 */
-  function episodeRowMarkup(film) {
-    const still = film.cover_path
-      ? `<img loading="lazy" alt="" src="${coverUrl(film)}" onerror="this.closest('.lib-ep-thumb').classList.add('lib-cover--empty');this.remove()">`
-      : '';
-    const meta = [film.release_date, film.runtime ? `${film.runtime} 分钟` : ''].filter(Boolean).join(' · ');
-    const progress = film.progress || {};
-    const percent = Math.max(0, Math.min(100, Number(progress.percent) || 0));
-    const watched = Boolean(progress.finished);
-    const bar = !watched && percent > 0
-      ? `<span class="lib-ep-progress" style="width:${percent.toFixed(1)}%"></span>` : '';
-    // 只看角标：看完打勾，看了一部分就留一条进度条，不在卡片上写时间
-    const done = watched ? '<span class="lib-ep-done" title="已看">✓</span>' : '';
-    return `<article class="lib-ep-card" data-lib-film="${escape(film.id)}">
-      <button class="lib-ep-thumb${still ? '' : ' lib-cover--empty'}" type="button" data-lib-play="${escape(film.id)}" aria-label="播放 ${escape(episodeLabel(film))}">
-        ${still}
-        <span class="lib-ep-no">${film.episode || '—'}</span>
-        ${done}
-        <span class="lib-ep-name">${escape(film.title || episodeLabel(film))}</span>
-        ${bar}
-      </button>
-      <p class="lib-ep-meta">${escape(meta || episodeLabel(film))}${isAdmin() ? `<button class="lib-ep-edit" type="button" data-lib-edit="${escape(film.id)}">编辑</button>` : ''}</p>
-      ${film.plot ? `<p class="lib-ep-plot">${escape(film.plot)}</p>` : ''}
-    </article>`;
-  }
-
-  /** 剧集头部（Emby 版式）：大海报 + 标题/元信息/操作 + 简介 */
-  function seriesHeaderMarkup() {
-    const series = state.seriesInfo;
-    if (!series) return '';
-    const cover = series.cover_path ? `<img alt="" src="${coverUrl(series)}">` : '';
-    const seasonTotal = state.seasons.length;
-    const episodeTotal = state.seasons.reduce((sum, item) => sum + (item.episodes || 0), 0);
-    const counts = [seasonTotal ? `${seasonTotal} 季` : '', episodeTotal ? `${episodeTotal} 集` : '']
-      .filter(Boolean).join(' · ');
-    const progress = state.seriesProgress;
-    const watched = progress && progress.total
-      ? `已看 ${progress.watched}/${progress.total} 集` : '';
-    const meta = [series.release_date, series.studio, counts, watched, formatBytes(series.size_bytes)]
-      .filter((value) => value && value !== '—').join(' · ');
-    const resume = progress?.resume;
-    const first = (state.films || [])[0];
-    // 主按钮只写「播放」；看到哪一集交给分集卡片上的角标表示
-    const target = resume?.film_id || first?.id;
-    return `<div class="lib-hero">
-      <div class="lib-hero-poster${cover ? '' : ' lib-cover--empty'}">${cover}</div>
-      <div class="lib-hero-main">
-        <button class="lib-back" type="button" data-lib-series-back>← 返回剧集列表</button>
-        <h1 class="lib-hero-title">${escape(series.title || '剧集')}</h1>
-        ${meta ? `<p class="lib-hero-meta">${escape(meta)}</p>` : ''}
-        <div class="lib-hero-actions">
-          ${target ? `<button class="button primary" type="button" data-lib-play="${escape(target)}">▶ 播放</button>` : ''}
-          ${isAdmin() ? `<button class="button secondary" type="button" data-lib-edit="${escape(series.id)}">编辑资料</button>` : ''}
-          ${isAdmin() ? `<button class="button secondary" type="button" data-lib-refresh="${escape(series.id)}">刷新 NFO</button>` : ''}
-        </div>
-        ${series.plot ? `<p class="lib-hero-plot">${escape(series.plot)}</p>` : ''}
-      </div>
-    </div>`;
-  }
-
-  /** 演职员：tvshow.nfo 里的演员，没有就整块不显示 */
-  function castMarkup() {
-    const names = (state.seriesInfo?.actress || []).filter(Boolean);
-    if (!names.length) return '';
-    return `<section class="lib-cast">
-      <h2>演职员</h2>
-      <div class="lib-cast-list">${names.map((name) => `<div class="lib-cast-item">
-        <span class="lib-cast-avatar" aria-hidden="true">${escape(String(name).slice(0, 1))}</span>
-        <span class="lib-cast-name">${escape(name)}</span>
-      </div>`).join('')}</div>
-    </section>`;
-  }
-
-  /** 季标题 + 横向滚动的分集卡片 */
-  function episodesMarkup() {
-    if (!state.seasons.length) {
-      return '<p class="lib-empty">这部还没有分集。把视频放进剧集目录即可，文件名用 S01E01 / 第01集 / 01 都能识别。</p>';
-    }
-    const active = state.seasons.some((item) => Number(item.season) === Number(state.seasonFocus))
-      ? Number(state.seasonFocus) : Number(state.seasons[0].season);
-    const episodes = state.films
-      .filter((film) => Number(film.season) === active)
-      .sort((left, right) => (left.episode || 0) - (right.episode || 0));
-    const tabs = state.seasons.length > 1
-      ? `<div class="lib-tabs lib-season-tabs">${state.seasons.map((item) => `<button class="lib-tab${Number(item.season) === active ? ' active' : ''}" type="button" `
-        + `data-lib-season="${item.season}">${SEASON_LABEL(item.season)}<span>${item.episodes}</span></button>`).join('')}</div>`
-      : '';
-    const seasonEdit = isAdmin()
-      ? `<button class="button small secondary" type="button" data-lib-season-edit="${active}">季资料</button>` : '';
-    return `<div class="lib-season-head"><h2>${SEASON_LABEL(active)}</h2>${tabs}${seasonEdit}</div>`
-      + `<div class="lib-strip-wrap">
-        <button class="lib-strip-nav lib-strip-nav--prev" type="button" data-lib-scroll="-1" aria-label="向前翻">‹</button>
-        <div class="lib-strip" id="library-episode-strip">${episodes.map(episodeRowMarkup).join('')
-          || '<p class="lib-empty">这一季还没有分集。</p>'}</div>
-        <button class="lib-strip-nav lib-strip-nav--next" type="button" data-lib-scroll="1" aria-label="向后翻">›</button>
-      </div>`
-      + castMarkup();
-  }
-
   function gridMarkup() {
-    if (seriesMode() && state.seriesFocus) return seriesHeaderMarkup() + episodesMarkup();
     if (!state.films.length) {
       if (!state.libraries.length) return '';
       if (libraryIsAll()) {
@@ -708,14 +562,8 @@
       }
       const library = activeLibrary();
       if (!library || !library.folders.length) return '<p class="lib-empty">这个媒体库还没有文件夹。点右上角“添加文件夹”把存放影片的目录加进来。</p>';
-      if (seriesMode()) {
-        return `<p class="lib-empty">${state.query ? '没有符合条件的剧集。'
-          : '这个媒体库还没有剧集。点「扫描」重新读取目录：放影片的最底层文件夹会被当作一部剧，'
-            + '里面的 S01 / 第一季 子目录当作季，文件名里的 S01E01 / 第01集 当作集。'}</p>`;
-      }
       return `<p class="lib-empty">${state.query || state.status !== 'all' ? '没有符合条件的影片。' : '这个媒体库的文件夹里还没有影片。点“扫描”重新读取目录。'}</p>`;
     }
-    if (seriesMode()) return state.films.map(seriesCardMarkup).join('');
     return state.films.map(cardMarkup).join('');
   }
 
@@ -773,24 +621,22 @@
     if (body) body.hidden = !hasLibraries;
     const foldersTarget = el('library-folders');
     if (foldersTarget) foldersTarget.innerHTML = foldersMarkup();
-    const series = seriesMode();
     const stats = el('library-stats');
     if (stats) {
-      // 剧集库不联网刮削，状态筛选（资料完整/缺资料）对它有误导，直接隐藏
-      stats.innerHTML = series ? '' : statsMarkup(state.stats || {});
-      stats.hidden = series;
+      stats.innerHTML = statsMarkup(state.stats || {});
+      stats.hidden = false;
     }
     const groups = el('library-groups');
     const drilled = state.group !== null;
-    const showCards = !series && state.groupBy && !drilled && state.groupMode === 'cards';
+    const showCards = Boolean(state.groupBy) && !drilled && state.groupMode === 'cards';
     if (groups) {
       groups.innerHTML = showCards ? groupCardsMarkup() : groupsMarkup();
       groups.classList.toggle('lib-groups--cards', showCards);
       // 点进某个分类后不再显示其它名字，只留下返回条和影片墙
-      groups.hidden = series || !state.groupBy || drilled;
+      groups.hidden = !state.groupBy || drilled;
     }
     const groupToolbar = el('library-group-toolbar');
-    if (groupToolbar) groupToolbar.hidden = series || !state.groupBy;
+    if (groupToolbar) groupToolbar.hidden = !state.groupBy;
     const nav = el('library-group-nav');
     if (nav) {
       nav.innerHTML = groupNavMarkup();
@@ -809,17 +655,14 @@
     if (grid) {
       grid.innerHTML = showCards ? '' : gridMarkup();
       grid.hidden = showCards;
-      // 剧集详情页要铺满整行：不能沿用海报墙的多列网格，否则头部和分集会被挤进 168px 的格子里
-      grid.classList.toggle('lib-grid--series', series && Boolean(state.seriesFocus));
     }
     applyPosterTier(state.posterTier);
     applyPosterShape(state.posterShape);
     const more = el('library-more');
     if (more) {
       const remaining = state.total - state.films.length;
-      const unit = series && state.seriesFocus ? '集' : '部';
       more.hidden = showCards || remaining <= 0;
-      more.textContent = remaining > 0 ? `加载更多（还有 ${remaining} ${unit}）` : '加载更多';
+      more.textContent = remaining > 0 ? `加载更多（还有 ${remaining} 部）` : '加载更多';
     }
     const scanButton = el('library-scan');
     if (scanButton) {
@@ -830,9 +673,9 @@
     }
     const batchButton = el('library-batch-scrape');
     if (batchButton) {
-      // 剧集库不联网刮削；刮削会写 NFO，只有管理员能用
-      batchButton.hidden = series || !isAdmin();
-      batchButton.disabled = series || !hasLibraries || !state.activeLibraryId || !state.total;
+      // 刮削会写 NFO，只有管理员能用
+      batchButton.hidden = !isAdmin();
+      batchButton.disabled = !hasLibraries || !state.activeLibraryId || !state.total;
       batchButton.title = `把当前筛选的 ${state.total} 部影片加入刮削队列`;
     }
     const addFolder = el('library-add-folder');
@@ -890,20 +733,6 @@
     // 处于“全部影片”时照常请求，只是不带 library_id，由服务端汇总所有库
     const offset = append ? state.films.length : 0;
     const params = filterParams({ offset, limit });
-    if (seriesMode()) {
-      // 剧集库不按刮削状态筛选，也不需要分类
-      params.delete('status');
-      params.delete('group_by');
-      params.delete('group');
-      if (state.seriesFocus) {
-        params.set('parent', state.seriesFocus);
-        if (state.seasons.length) params.set('season', String(state.seasonFocus));
-        // 一季一次取完，几百集的剧也不会被分页截断
-        params.set('limit', String(Math.max(limit, 200)));
-      } else {
-        params.set('kind', 'series');
-      }
-    }
     const payload = await api(`/api/library/films?${params}`);
     const items = payload.items || [];
     state.total = payload.total || 0;
@@ -915,70 +744,6 @@
   function browsingGroups() {
     // 选了分类但还没点进具体某一项：主内容是分类，不需要影片墙
     return Boolean(state.groupBy) && state.group === null;
-  }
-
-  /** 取一部剧的季列表与观看进度：分集是分页的，季标签必须单独取 */
-  async function loadSeasons(seriesId) {
-    try {
-      const payload = await api(`/api/library/series/${encodeURIComponent(seriesId)}/seasons`);
-      state.seasons = payload.seasons || [];
-      state.seriesProgress = payload.progress || null;
-    } catch (error) {
-      state.seasons = [];
-      state.seriesProgress = null;
-    }
-    if (state.seasons.length
-        && !state.seasons.some((item) => Number(item.season) === Number(state.seasonFocus))) {
-      state.seasonFocus = Number(state.seasons[0].season);
-    }
-    return state.seasons;
-  }
-
-  /** 进入某部剧：先取季列表，再加载当前季的分集 */
-  async function openSeries(filmId) {
-    const film = state.films.find((item) => item.id === filmId) || null;
-    state.seriesFocus = filmId;
-    state.seriesInfo = film;
-    state.seasons = [];
-    state.seasonFocus = 0;
-    state.offset = 0;
-    if (!state.seriesInfo) {
-      try {
-        state.seriesInfo = (await api(`/api/library/films/${encodeURIComponent(filmId)}`)).film || null;
-      } catch (error) {
-        state.seriesInfo = null;
-      }
-    }
-    await loadSeasons(filmId);
-    await loadFilms();
-    render();
-  }
-
-  /** 切换季：只重取这一季的分集 */
-  async function focusSeason(season) {
-    state.seasonFocus = Number(season) || 0;
-    state.offset = 0;
-    await loadFilms();
-    render();
-  }
-
-  async function refreshSeries(filmId) {
-    try {
-      message('正在读取 NFO…');
-      await api(`/api/library/films/${encodeURIComponent(filmId)}/refresh`, { method: 'POST' });
-      message('');
-      if (state.seriesFocus === filmId) {
-        await loadSeasons(filmId);
-        await loadFilms();
-        render();
-      } else {
-        await refresh();
-      }
-      showToast('已按 NFO 刷新');
-    } catch (error) {
-      message('');
-      showToast(error.message || '刷新失败', 'danger');
-    }
   }
 
   async function load({ keepGroup = false, refreshLibraries = true } = {}) {
@@ -1008,8 +773,6 @@
       if (browsingGroups()) {
         state.films = [];
       } else {
-        // 停在某部剧里时，扫描后季的数量可能变了，季标签也要跟着刷新
-        if (seriesMode() && state.seriesFocus) await loadSeasons(state.seriesFocus);
         await loadFilms({ limit: Math.min(200, Math.max(LIMIT, state.films.length)) });
       }
       render();
@@ -1025,10 +788,6 @@
     state.query = '';
     state.group = null;
     state.offset = 0;
-    state.seriesFocus = '';
-    state.seriesInfo = null;
-    state.seasons = [];
-    state.seasonFocus = 0;
     const search = el('library-page-search');
     if (search) search.value = '';
     message('');
@@ -1169,16 +928,12 @@
     }
   }
 
-  const CREATE_HINT = {
-    movie: '扫描只读取目录、NFO 与图片，不会移动文件，也不会创建刮削任务；小于预设“最小匹配文件大小”的文件会被忽略。',
-    series: '剧集库把放影片的最底层文件夹当作一部剧，里面的 S01 / 第一季 子目录当作季，'
-      + '文件名里的 S01E01 / 第01集 / 01 当作集；识别顺序是 NFO > 目录名 > 文件名，不联网刮削。',
-  };
+  const CREATE_HINT = '扫描只读取目录、NFO 与图片，不会移动文件，也不会创建刮削任务；'
+    + '小于预设“最小匹配文件大小”的文件会被忽略。';
 
   function syncCreateHint() {
-    const kind = el('library-create-kind')?.value || 'movie';
     const hint = el('library-create-hint');
-    if (hint) hint.textContent = CREATE_HINT[kind] || CREATE_HINT.movie;
+    if (hint) hint.textContent = CREATE_HINT;
   }
 
   function openCreateDialog() {
@@ -1187,21 +942,14 @@
     el('library-create-name').value = '';
     el('library-create-path').value = '';
     el('library-create-message').textContent = '';
-    const kindSelect = el('library-create-kind');
-    if (kindSelect) kindSelect.value = 'movie';
     fillPresets(el('library-create-preset'));
     syncCreateHint();
     dialog.showModal();
   }
 
-  document.addEventListener('change', (event) => {
-    if (event.target.id === 'library-create-kind') syncCreateHint();
-  });
-
   async function createLibrary() {
     const name = String(el('library-create-name')?.value || '').trim();
     const path = String(el('library-create-path')?.value || '').trim();
-    const kind = el('library-create-kind')?.value || 'movie';
     const preset = el('library-create-preset')?.value || 'default';
     const recursive = el('library-create-recursive')?.checked !== false;
     const target = el('library-create-message');
@@ -1215,7 +963,6 @@
         method: 'POST',
         body: JSON.stringify({
           name,
-          kind,
           preset_id: preset,
           folders: path ? [{ path, recursive }] : [],
           scan: Boolean(path),
@@ -1227,9 +974,6 @@
       state.query = '';
       state.group = null;
       state.offset = 0;
-      state.seriesFocus = '';
-      state.seriesInfo = null;
-      state.seasons = [];
       if (payload.scan?.id) await pollScan(payload.scan.id);
       await load({ keepGroup: false });
       showToast('媒体库已创建');
@@ -1304,8 +1048,6 @@
     el('library-settings-message').textContent = '';
     // 预设下拉框是异步填充的，选中值要一并传进去，否则会被重建的 options 覆盖
     fillPresets(el('library-settings-preset'), library.preset_id);
-    const kindSelect = el('library-settings-kind');
-    if (kindSelect) kindSelect.value = library.kind || 'movie';
     el('library-settings-dialog')?.showModal();
   }
 
@@ -1314,19 +1056,13 @@
     if (!library) return;
     const name = String(el('library-settings-name')?.value || '').trim();
     const preset = el('library-settings-preset')?.value || 'default';
-    const kind = el('library-settings-kind')?.value || library.kind || 'movie';
-    const kindChanged = kind !== (library.kind || 'movie');
     const target = el('library-settings-message');
     try {
       await api(`/api/library/libraries/${encodeURIComponent(library.id)}`,
-        { method: 'PUT', body: JSON.stringify({ name, preset_id: preset, kind }) });
+        { method: 'PUT', body: JSON.stringify({ name, preset_id: preset }) });
       el('library-settings-dialog')?.close();
-      state.seriesFocus = '';
-      state.seriesInfo = null;
-      state.seasons = [];
-      state.seasonFocus = 0;
       await refresh();
-      showToast(kindChanged ? '类型已修改，点「扫描」按新类型重建索引' : '设置已保存');
+      showToast('设置已保存');
     } catch (error) {
       if (target) target.textContent = error.message || '保存失败';
     }
@@ -1435,17 +1171,6 @@
       .catch(() => {});
   }
 
-  /** 关闭播放器后刷新「已看 N/M 集」与继续观看按钮 */
-  function refreshSeriesProgress() {
-    if (!seriesMode() || !state.seriesFocus) return;
-    api(`/api/library/series/${encodeURIComponent(state.seriesFocus)}/seasons`)
-      .then((payload) => {
-        state.seriesProgress = payload.progress || null;
-        render();
-      })
-      .catch(() => {});
-  }
-
   function clearPlaybackPosition(filmId) {
     try {
       localStorage.removeItem(playbackKey(filmId));
@@ -1546,9 +1271,6 @@
     state.playingFilmId = '';
     playerPayload = null;
     window.clearInterval(playerTimer);
-    updateEpisodeNav();
-    // 关掉播放器后回读一次整部剧的观看情况，卡片上的进度条和「继续观看」才能对上
-    if (!keepDialog) setTimeout(refreshSeriesProgress, 400);
   }
 
   /** 初始音量 20%：ArtPlayer 会把音量存进 localStorage（artplayer_settings），
@@ -1698,57 +1420,6 @@
     return playFilm(filmId);
   }
 
-  /** 当前分集在列表里的前后集（只有剧集库的分集才有） */
-  function episodeNeighbors(filmId = state.playingFilmId) {
-    const list = (state.films || [])
-      .filter((item) => item.kind === 'episode')
-      .slice()
-      .sort((left, right) => (left.season || 0) - (right.season || 0) || (left.episode || 0) - (right.episode || 0));
-    const index = list.findIndex((item) => item.id === filmId);
-    if (index < 0) return { prev: null, next: null };
-    return { prev: list[index - 1] || null, next: list[index + 1] || null };
-  }
-
-  function seasonNumbers() {
-    return (state.seasons || []).map((item) => Number(item.season)).sort((left, right) => left - right);
-  }
-
-  function hasAdjacentSeason(direction) {
-    if (!seriesMode() || !state.seriesFocus) return false;
-    const seasons = seasonNumbers();
-    const index = seasons.indexOf(Number(state.seasonFocus));
-    return index >= 0 && seasons[index + direction] !== undefined;
-  }
-
-  /** 播放器顶栏的「上一集 / 下一集」：到季首季尾时跨到相邻季 */
-  function updateEpisodeNav() {
-    const prevButton = el('library-player-prev');
-    const nextButton = el('library-player-next');
-    if (!prevButton || !nextButton) return;
-    const playing = (state.films || []).find((item) => item.id === state.playingFilmId);
-    const isEpisode = Boolean(playing && playing.kind === 'episode');
-    prevButton.hidden = !isEpisode;
-    nextButton.hidden = !isEpisode;
-    if (!isEpisode) return;
-    const { prev, next } = episodeNeighbors();
-    prevButton.disabled = !prev && !hasAdjacentSeason(-1);
-    nextButton.disabled = !next && !hasAdjacentSeason(1);
-  }
-
-  async function playAdjacentEpisode(direction) {
-    const { prev, next } = episodeNeighbors();
-    let target = direction > 0 ? next : prev;
-    if (!target && hasAdjacentSeason(direction)) {
-      const seasons = seasonNumbers();
-      const index = seasons.indexOf(Number(state.seasonFocus));
-      await focusSeason(seasons[index + direction]);
-      const items = (state.films || []).slice()
-        .sort((left, right) => (left.episode || 0) - (right.episode || 0));
-      target = direction > 0 ? items[0] : items[items.length - 1];
-    }
-    if (target) openPlayer(target.id);
-  }
-
   async function playFilm(filmId, options = {}) {
     const { panel } = playbackElements();
     if (!panel) return;
@@ -1765,7 +1436,6 @@
       state.previousFilmId = filmId;
       playerPayload = payload;
       updatePlayerStatus(payload);
-      updateEpisodeNav();
       const art = ensureArtPlayer();
       if (!art) bindNativePlayer();
       const video = playerVideo();
@@ -1880,10 +1550,87 @@
   }
 
   // ------------------------------------------------------------------ 影片详情
+  /**
+   * JAV 影片「查看详情」页：大图 + 只读信息 + 播放 + 跳转。
+   *
+   * 与「编辑资料」分开：这里不渲染任何输入框，点海报进来先看片，
+   * 需要改资料再点「编辑资料」进 library-film-dialog。
+   */
+  function javDetailMarkup(film) {
+    const status = toneFor(film);
+    const version = encodeURIComponent(film.updated_at || '');
+    const id = encodeURIComponent(film.id);
+    // 优先横版大图，其次竖版海报；都没有时显示占位
+    const heroUrl = `/api/library/films/${id}/fanart?v=${version}`;
+    const hero = film.fanart_path || film.cover_path
+      ? `<img alt="" src="${heroUrl}" data-lib-zoom="${heroUrl}"
+             data-lib-zoom-name="${escape(film.dvdid || film.title || '影片大图')}"
+             onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'lib-javhero-empty',textContent:'暂无大图'}))">`
+      : '<span class="lib-javhero-empty">暂无大图</span>';
+    const names = (Array.isArray(film.actress) ? film.actress : String(film.actress || '').split(/[、,，;；]/))
+      .map((name) => String(name || '').trim()).filter(Boolean);
+    const code = String(film.dvdid || '').trim();
+
+    const row = (label, value, content = null) => {
+      const text = String(value || '').trim();
+      if (!text && !content) return '';
+      return `<div class="lib-javrow"><dt>${escape(label)}</dt>`
+        + `<dd>${content || escape(text)}</dd></div>`;
+    };
+    // 片商可点：跳到该片商的全部作品（与女优一致的可点交互）
+    const studio = String(film.studio || '').trim();
+    const studioCell = studio
+      ? `<button class="lib-javlink" type="button" data-lib-studio="${escape(studio)}"
+           title="查看 ${escape(studio)} 的全部影片">${escape(studio)}</button>`
+      : '';
+    const rows = [
+      row('番号', code),
+      row('发行日期', film.release_date),
+      row('时长', film.runtime ? `${film.runtime} 分钟` : ''),
+      row('片商', studio, studioCell),
+      row('发行商', film.publisher),
+      row('导演', film.director),
+    ].filter(Boolean).join('');
+
+    const actressChips = names.length
+      ? `<section class="lib-javsection">
+           <h3>女优</h3>
+           <div class="lib-javchips">${names.map((name) => (
+             `<button class="lib-javchip" type="button" data-lib-actress="${escape(name)}"
+                title="查看 ${escape(name)} 的影片">${escape(name)}</button>`
+           )).join('')}</div>
+         </section>`
+      : '';
+
+    return `<div class="lib-javdetail">
+      <div class="lib-javdetail-hero">
+        ${hero}
+        <button class="lib-javdetail-play" type="button" data-lib-play="${escape(film.id)}" aria-label="播放">
+          <span aria-hidden="true">▶</span>
+        </button>
+        <span class="lib-badge lib-javdetail-badge" data-tone="${status.tone}">${status.label}</span>
+      </div>
+      <div class="lib-javdetail-side">
+        <div class="lib-javdetail-title">
+          ${code
+            ? `<strong>${escape(code)}</strong>
+               <span title="${escape(film.title || '')}">${escape(film.title || '（缺少标题）')}</span>`
+            : `<strong class="lib-javdetail-headline" title="${escape(film.title || '')}">${escape(film.title || '（缺少标题）')}</strong>
+               ${film.original_title ? `<span title="${escape(film.original_title)}">${escape(film.original_title)}</span>` : ''}`}
+        </div>
+        ${rows ? `<dl class="lib-javrows">${rows}</dl>` : ''}
+        ${film.plot ? `<section class="lib-javsection"><h3>剧情简介</h3><p class="lib-javplot">${escape(film.plot)}</p></section>` : ''}
+        ${actressChips}
+        <div class="lib-javdetail-actions">
+          ${isAdmin() ? `<button class="button secondary" type="button" data-lib-edit="${escape(film.id)}">编辑资料</button>` : ''}
+          ${isAdmin() ? `<button class="button secondary" type="button" data-lib-refresh="${escape(film.id)}" title="按磁盘上的 NFO 与图片重新读取，不联网">重读磁盘</button>` : ''}
+          <button class="button primary" type="button" data-lib-play="${escape(film.id)}">▶ 播放</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
   function detailMarkup(film) {
-    const kind = film.kind || 'movie';
-    if (kind === 'series') return seriesDetailMarkup(film);
-    if (kind === 'episode') return episodeDetailMarkup(film);
     return movieDetailMarkup(film);
   }
 
@@ -1898,9 +1645,8 @@
     const field = (name, label, value, extra = '') => `<label>${label}<input data-lib-field="${name}" value="${escape(value ?? '')}"${extra}></label>`;
     const actressNames = (Array.isArray(film.actress) ? film.actress : String(film.actress || '').split(/[、,，;；]/))
       .map((name) => String(name || '').trim()).filter(Boolean);
-    const actressLinks = actressNames.length
-      ? `<span class="lib-actress-links"><span>查看作品：</span>${actressNames.map((name) => `<button class="lib-actress-link" type="button" data-lib-actress="${escape(name)}" title="查看 ${escape(name)} 的影片">${escape(name)}</button>`).join('')}</span>`
-      : '';
+    // 女优跳转只在「查看详情」页提供；资料编辑页只负责编辑
+    const actressLinks = '';
     return `<div class="lib-detail-head">
         <div class="lib-detail-cover${film.cover_path ? '' : ' lib-cover--empty'}">${cover}</div>
         <div class="lib-detail-summary">
@@ -1913,21 +1659,14 @@
           <p class="muted">${formatBytes(film.size_bytes)} · ${(film.files || []).length} 个文件${film.fanart_count ? ` · ${film.fanart_count} 张剧照` : ''}</p>
           ${film.last_error ? `<p class="form-error">${escape(film.last_error)}</p>` : ''}
           ${film.last_task_id ? `<p class="muted">最近任务：<code>${escape(film.last_task_id)}</code></p>` : ''}
-          ${film.scrape_state === 'needs_choice' ? '<p class="lib-choice-hint">⚠ 搜索到多条结果，请确认是哪一部</p>' : ''}
         </div>
       </div>
-      <section id="lib-candidates" class="lib-candidates hidden" aria-live="polite"></section>
       <div class="lib-fields">
-        ${libraryNeedsCode()
-          ? `${field('dvdid', '番号', film.dvdid)}<small class="muted">${source}</small>`
-          : `${field('tmdb_id', 'TMDb ID', film.tmdb_id || '', ' placeholder="例如 535167"')}
-             ${field('imdb_id', 'IMDb ID', film.imdb_id || '', ' placeholder="例如 tt7605074"')}
-             <small class="muted">留空则按标题自动搜索；填入 ID 可避免同名影片搜错。</small>`}
+        ${field('dvdid', '番号', film.dvdid)}<small class="muted">${source}</small>
         ${field('title', '标题', film.title)}
-        ${film.title_source === 'suggested' ? '<small class="muted lib-title-hint">这个标题由文件名推测，请确认或修改后再刮削。</small>' : ''}
         ${field('original_title', '原始标题', film.original_title)}
         <div class="lib-actress-field">
-          <label>${libraryNeedsCode() ? '女优' : '演员'}（用顿号或逗号分隔）<input data-lib-field="actress" value="${escape(actressNames.join('、'))}"></label>
+          <label>女优（用顿号或逗号分隔）<input data-lib-field="actress" value="${escape(actressNames.join('、'))}"></label>
           ${actressLinks}
         </div>
         ${field('release_date', '发行日期', film.release_date, ' placeholder="YYYY-MM-DD"')}
@@ -1945,292 +1684,7 @@
       </details>`;
   }
 
-  /** 剧集详情：没有番号/时长，字段写进剧集目录的 <tvshow> NFO */
-  function seriesDetailMarkup(film) {
-    const status = toneFor(film);
-    const cover = film.cover_path
-      ? `<img alt="" src="${coverUrl(film)}">`
-      : '<span class="lib-cover-text">无封面</span>';
-    const field = (name, label, value, extra = '') => `<label>${label}<input data-lib-field="${name}" value="${escape(value ?? '')}"${extra}></label>`;
-    const names = (Array.isArray(film.actress) ? film.actress : String(film.actress || '').split(/[、,，;；]/))
-      .map((name) => String(name || '').trim()).filter(Boolean);
-    const counts = [(film.season_count || 0) ? `${film.season_count} 季` : '',
-      (film.episode_count || 0) ? `${film.episode_count} 集` : ''].filter(Boolean).join(' · ');
-    return `<div class="lib-detail-head">
-        <div class="lib-detail-cover${film.cover_path ? '' : ' lib-cover--empty'}">${cover}</div>
-        <div class="lib-detail-summary">
-          <span class="lib-badge" data-tone="${status.tone}">${status.label}</span>
-          <p class="muted">${counts ? `剧集 · ${counts}` : '剧集'}</p>
-          <p class="muted">目录：${escape(film.dir_path || '')}</p>
-          <p class="muted">资料写入：${escape(film.nfo_path || '保存后创建 tvshow.nfo')}</p>
-          <p class="muted">分集资料在分集卡片上编辑，季资料在季标题右侧编辑。</p>
-        </div>
-      </div>
-      <section id="lib-candidates" class="lib-candidates hidden" aria-live="polite"></section>
-      <div class="lib-fields">
-        ${field('tmdb_id', 'TMDb ID', film.tmdb_id, ' placeholder="例如 204541"')}
-        ${field('imdb_id', 'IMDb ID', film.imdb_id, ' placeholder="例如 tt20242042"')}
-        <label class="lib-plot-note"><small class="muted">留空则按剧名自动搜索；填入 ID 可避免同名剧集搜错。</small></label>
-        ${field('title', '剧名', film.title)}
-        ${field('original_title', '原始标题', film.original_title)}
-        <label>演员（用顿号或逗号分隔）<input data-lib-field="actress" value="${escape(names.join('、'))}"></label>
-        ${field('release_date', '首播日期', film.release_date, ' placeholder="YYYY-MM-DD"')}
-        ${field('studio', '电视台 / 制作', film.studio)}
-        <label class="lib-plot">剧情简介<textarea data-lib-field="plot" rows="5">${escape(film.plot)}</textarea></label>
-      </div>
-      <details class="lib-nfo">
-        <summary>原始 NFO（tvshow.nfo）</summary>
-        <p class="muted">高级编辑：直接修改 XML。保存前会校验根节点是否为 &lt;tvshow&gt;，并保留一份 .bak 备份。</p>
-        <textarea data-lib-nfo rows="10" spellcheck="false"></textarea>
-        <div class="lib-nfo-actions"><button class="button secondary" type="button" data-lib-nfo-reload>重新读取</button><button class="button secondary" type="button" data-lib-nfo-save>保存原始 NFO</button><span class="muted" data-lib-nfo-state></span></div>
-      </details>`;
-  }
-
-  /** 分集详情：标题/简介/播出日期，写进该集自己的 <episodedetails> NFO */
-  function episodeDetailMarkup(film) {
-    const status = toneFor(film);
-    const still = film.cover_path
-      ? `<img alt="" src="${coverUrl(film)}">`
-      : '<span class="lib-cover-text">无剧照</span>';
-    const field = (name, label, value, extra = '') => `<label>${label}<input data-lib-field="${name}" value="${escape(value ?? '')}"${extra}></label>`;
-    const names = (Array.isArray(film.actress) ? film.actress : String(film.actress || '').split(/[、,，;；]/))
-      .map((name) => String(name || '').trim()).filter(Boolean);
-    return `<div class="lib-detail-head">
-        <div class="lib-detail-cover lib-detail-cover--wide${film.cover_path ? '' : ' lib-cover--empty'}">${still}</div>
-        <div class="lib-detail-summary">
-          <span class="lib-badge" data-tone="${status.tone}">${status.label}</span>
-          <p class="muted">${escape(episodeLabel(film))}${film.title ? ` · ${escape(film.title)}` : ''}</p>
-          <p class="muted">文件：${escape(film.video_path || '')}</p>
-          <p class="muted">资料写入：${escape(film.nfo_path || '保存后在该集旁边创建 NFO')}</p>
-          <button class="button primary small" type="button" data-lib-play="${escape(film.id)}">播放</button>
-        </div>
-      </div>
-      <div class="lib-fields">
-        ${field('title', '分集标题', film.title)}
-        <label>演员（用顿号或逗号分隔）<input data-lib-field="actress" value="${escape(names.join('、'))}"></label>
-        ${field('release_date', '播出日期', film.release_date, ' placeholder="YYYY-MM-DD"')}
-        ${field('runtime', '时长（分钟）', film.runtime || '', ' type="number" min="0" max="640000"')}
-        <label class="lib-plot">本集简介<textarea data-lib-field="plot" rows="5">${escape(film.plot)}</textarea></label>
-      </div>
-      <details class="lib-nfo">
-        <summary>原始 NFO（分集）</summary>
-        <p class="muted">高级编辑：直接修改 XML。保存前会校验根节点是否为 &lt;episodedetails&gt;，并保留一份 .bak 备份。</p>
-        <textarea data-lib-nfo rows="10" spellcheck="false"></textarea>
-        <div class="lib-nfo-actions"><button class="button secondary" type="button" data-lib-nfo-reload>重新读取</button><button class="button secondary" type="button" data-lib-nfo-save>保存原始 NFO</button><span class="muted" data-lib-nfo-state></span></div>
-      </details>`;
-  }
-
-  // ------------------------------------------------------- 季资料（season.nfo）
-  function parseSeasonNfo(content) {
-    if (!content || !content.trim()) return { name: '', plot: '' };
-    try {
-      const doc = new DOMParser().parseFromString(content, 'application/xml');
-      if (!doc || doc.querySelector('parsererror')) return { name: '', plot: '' };
-      return {
-        name: doc.querySelector('name')?.textContent || '',
-        plot: doc.querySelector('plot')?.textContent || '',
-      };
-    } catch (error) {
-      return { name: '', plot: '' };
-    }
-  }
-
-  /** 用 DOM 改标签，保留 season.nfo 里其它程序写的标签（tmdbid、poster 等）。 */
-  function buildSeasonNfo(season, name, plot, existing) {
-    const parser = new DOMParser();
-    let doc = null;
-    if (existing && existing.trim()) {
-      try {
-        const parsed = parser.parseFromString(existing, 'application/xml');
-        if (parsed && !parsed.querySelector('parsererror') && parsed.documentElement.nodeName === 'season') {
-          doc = parsed;
-        }
-      } catch (error) {
-        doc = null;
-      }
-    }
-    if (!doc) doc = parser.parseFromString('<season/>', 'application/xml');
-    const root = doc.documentElement;
-    const setTag = (tag, value) => {
-      let node = root.querySelector(tag);
-      if (!node) {
-        node = doc.createElement(tag);
-        root.appendChild(node);
-      }
-      node.textContent = value;
-    };
-    setTag('seasonnumber', String(season));
-    setTag('name', name);
-    setTag('plot', plot);
-    return new XMLSerializer().serializeToString(doc);
-  }
-
-  async function openSeasonDialog(season) {
-    const series = state.seriesInfo;
-    if (!series) return;
-    try {
-      const nfo = await api(`/api/library/series/${encodeURIComponent(series.id)}/season-nfo?season=${season}`);
-      state.seasonTarget = Number(season) || 1;
-      state.seasonNfo = nfo || { content: '', mtime: 0 };
-      const parsed = parseSeasonNfo(state.seasonNfo.content);
-      const title = el('library-season-title');
-      if (title) title.textContent = `${SEASON_LABEL(state.seasonTarget)} · 季资料`;
-      const path = el('library-season-path');
-      if (path) path.textContent = state.seasonNfo.path ? `写入：${state.seasonNfo.path}` : '';
-      const nameInput = el('library-season-name');
-      if (nameInput) nameInput.value = parsed.name;
-      const plotInput = el('library-season-plot');
-      if (plotInput) plotInput.value = parsed.plot;
-      const message = el('library-season-message');
-      if (message) message.textContent = '';
-      const save = el('library-season-save');
-      if (save) save.disabled = !isAdmin();
-      // 没有 TMDb ID 就不能刮分集，按钮直接禁用并说明原因
-      const scrape = el('library-season-scrape');
-      if (scrape) {
-        const hasId = Boolean(String(series.tmdb_id || '').trim());
-        scrape.disabled = !isAdmin() || !hasId;
-        scrape.title = hasId
-          ? '按 TMDb 取本季分集资料，写入每集 NFO'
-          : '这部剧还没有 TMDb ID，请先刮削剧集资料或手动填写';
-      }
-      const dialog = el('library-season-dialog');
-      if (dialog) {
-        if (dialog.open) dialog.close();
-        dialog.showModal();
-      }
-    } catch (error) {
-      showToast(error.message || '读取季资料失败', 'danger');
-    }
-  }
-
-  /** 按 TMDb 取回整季分集资料，写入每集 NFO 与 season.nfo */
-  async function scrapeSeason() {
-    const series = state.seriesInfo;
-    if (!series || state.busy) return;
-    const season = Number(state.seasonTarget) || 1;
-    const message = el('library-season-message');
-    const button = el('library-season-scrape');
-    state.busy = true;
-    if (button) button.disabled = true;
-    if (message) message.textContent = '正在获取本季分集资料…';
-    try {
-      const result = await api(
-        `/api/library/series/${encodeURIComponent(series.id)}/season-scrape`,
-        { method: 'POST', body: JSON.stringify({ season }) });
-      const updated = (result.updated || []).length;
-      const missing = result.missing || [];
-      if (message) {
-        message.textContent = missing.length
-          ? `已写入 ${updated} 集；磁盘上没有第 ${missing.slice(0, 8).join('、')}${missing.length > 8 ? '…' : ''} 集`
-          : `已写入 ${updated} 集`;
-      }
-      showToast(`本季分集资料已写入（${updated} 集）`, 'success');
-      el('library-season-dialog')?.close();
-      await refresh();
-    } catch (error) {
-      if (message) message.textContent = error.message || '刮削分集失败';
-    } finally {
-      state.busy = false;
-      if (button) button.disabled = false;
-    }
-  }
-
-  async function saveSeasonNfo() {
-    const series = state.seriesInfo;
-    if (!series || state.busy) return;
-    const season = Number(state.seasonTarget) || 1;
-    const name = (el('library-season-name')?.value || '').trim();
-    const plot = (el('library-season-plot')?.value || '').trim();
-    const message = el('library-season-message');
-    state.busy = true;
-    if (message) message.textContent = '正在保存…';
-    try {
-      const content = buildSeasonNfo(season, name, plot, state.seasonNfo?.content || '');
-      const saved = await api(`/api/library/series/${encodeURIComponent(series.id)}/season-nfo`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          season,
-          content,
-          expected_mtime: Number(state.seasonNfo?.mtime) || null,
-        }),
-      });
-      state.seasonNfo = saved;
-      showToast('季资料已保存');
-      el('library-season-dialog')?.close();
-    } catch (error) {
-      if (message) message.textContent = error.message || '保存失败';
-    } finally {
-      state.busy = false;
-    }
-  }
-
-  /** 候选面板：标题搜索命中多条时让用户确认是哪一部（JAV 与电影共用）。 */
-  function candidatesMarkup(film, payload) {
-    const items = (payload && payload.candidates) || [];
-    if (!items.length) return '';
-    const currentTmdb = String(film.tmdb_id || '');
-    const rows = items.map((item, index) => {
-      const selected = currentTmdb && String(item.tmdb_id) === currentTmdb;
-      const poster = item.poster
-        ? `<img class="lib-candidate-poster" src="${escape(item.poster)}" alt="" loading="lazy">`
-        : '<span class="lib-candidate-poster lib-candidate-poster--empty">无图</span>';
-      const year = item.year ? `（${escape(item.year)}）` : '';
-      const score = item.score ? `<span class="lib-candidate-score">★ ${escape(String(item.score))}</span>` : '';
-      return `<li class="lib-candidate${selected ? ' selected' : ''}">
-        ${poster}
-        <div class="lib-candidate-body">
-          <strong>${escape(item.title || '(无标题)')}${year}</strong>
-          ${item.original_title && item.original_title !== item.title ? `<small class="muted">${escape(item.original_title)}</small>` : ''}
-          ${item.overview ? `<small class="muted lib-candidate-plot">${escape(item.overview)}</small>` : ''}
-          <span class="lib-candidate-meta">TMDb ${escape(String(item.tmdb_id || ''))} ${score}</span>
-        </div>
-        <button class="button small ${selected ? 'secondary' : 'primary'}" type="button"
-          data-lib-choose="${escape(film.id)}" data-tmdb-id="${escape(String(item.tmdb_id || ''))}"
-          ${selected ? 'disabled' : ''}>${selected ? '当前使用' : '用这个'}</button>
-      </li>`;
-    }).join('');
-    return `<div class="lib-candidates-head">
-        <div><strong>选择影片</strong><span class="muted">搜到 ${items.length} 条结果，请确认是哪一部</span></div>
-        <button class="icon-button" type="button" data-lib-candidates-close aria-label="收起候选">×</button>
-      </div>
-      <ul class="lib-candidates-list">${rows}</ul>`;
-  }
-
-  async function loadCandidates(film) {
-    const host = el('lib-candidates');
-    if (!host) return;
-    if (!state.libraries.length && !film) return;
-    try {
-      const payload = await api(`/api/library/films/${encodeURIComponent(film.id)}/candidates`);
-      const markup = candidatesMarkup(film, payload);
-      if (markup) {
-        host.innerHTML = markup;
-        host.classList.remove('hidden');
-      } else {
-        host.innerHTML = '';
-        host.classList.add('hidden');
-      }
-    } catch (_) {
-      host.classList.add('hidden');
-    }
-  }
-
-  async function chooseCandidate(filmId, tmdbId) {
-    try {
-      await api(`/api/library/films/${encodeURIComponent(filmId)}/choose`, {
-        method: 'POST',
-        body: JSON.stringify({ tmdb_id: tmdbId || null }),
-      });
-      showToast('已按所选影片重新刮削');
-      el('library-film-dialog')?.close();
-      await refresh();
-    } catch (error) {
-      showToast(error.message || '选择失败', 'danger');
-    }
-  }
-
-  async function openFilm(filmId) {
+  async function openFilm(filmId, { edit = false } = {}) {
     destroyPlayer();
     try {
       const [{ film }, nfo] = await Promise.all([
@@ -2239,6 +1693,11 @@
       ]);
       state.active = film;
       state.nfo = nfo || { content: '', mtime: 0 };
+      // 点海报进来先看详情（大图 + 只读信息 + 图片墙）；编辑资料另开资料页
+      if (!edit) {
+        openFilmView(film);
+        return;
+      }
       const dialog = el('library-film-dialog');
       const title = el('library-film-title');
       if (title) title.textContent = headlineOf(film) || '影片详情';
@@ -2256,19 +1715,78 @@
       if (scrape) scrape.disabled = state.busy;
       const error = el('library-film-message');
       if (error) error.textContent = '';
-      // 多结果时展示候选面板，让用户确认是哪一部
-      await loadCandidates(film);
     } catch (error) {
       showToast(error.message || '读取影片详情失败', 'danger');
     }
   }
 
-  /** 从详情页的女优名跳到该女优的分类影片列表 */
-  async function openActress(name) {
+  /** 打开「查看详情」页（大图 + 只读信息 + 播放 + 跳转） */
+  function openFilmView(film) {
+    const dialog = el('library-jav-detail-dialog');
+    const title = el('library-jav-detail-title');
+    if (title) title.textContent = film.dvdid ? `${film.dvdid} · 影片详情` : '影片详情';
+    const content = el('library-jav-detail-content');
+    if (content) content.innerHTML = javDetailMarkup(film);
+    const gallery = el('library-jav-detail-gallery');
+    if (gallery) gallery.innerHTML = '';
+    if (dialog) {
+      if (dialog.open) dialog.close();
+      dialog.showModal();
+    }
+    // 图片墙异步填充：不阻塞详情展示
+    loadFilmGallery(film.id).catch(() => {});
+  }
+
+  /** 详情页底部图片墙：竖版/横版/剧照都列出来，点击放大 */
+  async function loadFilmGallery(filmId) {
+    const host = el('library-jav-detail-gallery');
+    if (!host) return;
+    host.innerHTML = '';
+    let items = [];
+    try {
+      const payload = await api(`/api/library/films/${encodeURIComponent(filmId)}/gallery`);
+      items = payload.items || [];
+    } catch (_) {
+      return;
+    }
+    if (!items.length) return;
+    const label = { poster: '竖版海报', fanart: '横版图', still: '剧照', other: '其它' };
+    host.innerHTML = `<section class="lib-gallery">
+      <h3>影片图片<span class="muted">（${items.length}）</span></h3>
+      <div class="lib-gallery-grid">${items.map((item) => `
+        <button class="lib-gallery-item" type="button" data-lib-zoom="${escape(item.url)}"
+          data-lib-zoom-name="${escape(item.name)}"
+          title="查看大图：${escape(item.name)}">
+          <img loading="lazy" alt="${escape(item.name)}" src="${escape(item.url)}">
+          <span class="lib-gallery-kind">${escape(label[item.kind] || '图片')}</span>
+        </button>`).join('')}</div>
+    </section>`;
+  }
+
+  /** 全屏查看图片（点击图片墙 / 详情页大图时调用） */
+  function openImageZoom(src, name) {
+    const dialog = el('library-image-zoom-dialog');
+    if (!dialog || !src) return;
+    const img = el('library-image-zoom-img');
+    if (img) {
+      img.src = src;
+      img.alt = name || '查看大图';
+    }
+    const caption = el('library-image-zoom-name');
+    if (caption) caption.textContent = name || '';
+    if (dialog.open) dialog.close();
+    dialog.showModal();
+  }
+
+  /** 从详情页跳到某个分类的影片列表（女优 / 片商共用） */
+  async function openGroupFilter(by, name) {
     const target = String(name || '').trim();
     if (!target) return;
+    if (!['actress', 'studio', 'year'].includes(by)) return;
+    // 详情页与资料页都可能挂着，统一关掉，避免跳转后浮层还在
+    el('library-jav-detail-dialog')?.close();
     el('library-film-dialog')?.close();
-    state.groupBy = 'actress';
+    state.groupBy = by;
     state.group = target;
     state.status = 'all';
     state.query = '';
@@ -2281,6 +1799,31 @@
     if (panel && typeof panel.scrollIntoView === 'function') {
       panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
+  }
+
+  /** 从详情页的女优名跳到该女优的分类影片列表 */
+  async function openActress(name) {
+    return openGroupFilter('actress', name);
+  }
+
+  /** 从详情页的片商跳到该片商的分类影片列表 */
+  async function openStudio(name) {
+    return openGroupFilter('studio', name);
+  }
+
+  /** 清空资料页的全部输入框，方便从头重填 */
+  function clearFilmFields() {
+    const dialog = el('library-film-dialog');
+    if (!dialog) return;
+    dialog.querySelectorAll('[data-lib-field]').forEach((input) => {
+      // 女优是多值输入，清成空字符串即可
+      input.value = '';
+    });
+    const textarea = dialog.querySelector('[data-lib-nfo]');
+    if (textarea) textarea.value = '';
+    // 清空本身就是反馈，不再额外提示；顺手抹掉之前残留的错误信息
+    const message = el('library-film-message');
+    if (message) message.textContent = '';
   }
 
   function collectFields() {
@@ -2318,7 +1861,8 @@
         showToast('已保存并开始刮削');
       } else {
         showToast('资料已保存');
-      }      el('library-film-dialog')?.close();
+      }
+      el('library-film-dialog')?.close();
       await refresh();
     } catch (error) {
       if (messageTarget) messageTarget.textContent = error.message || '保存失败';
@@ -2327,12 +1871,23 @@
     }
   }
 
+  /** 按磁盘现状重读这部影片的 NFO 与图片（不联网）。 */
+  async function refreshFilm(filmId) {
+    try {
+      await api(`/api/library/films/${encodeURIComponent(filmId)}/refresh`, { method: 'POST' });
+      await refresh();
+      showToast('已按磁盘内容重新读取');
+    } catch (error) {
+      showToast(error.message || '刷新失败', 'danger');
+    }
+  }
+
   async function scrapeFilm(filmId) {
     const film = state.films.find((item) => item.id === filmId);
     if (!film) return;
-    // 标题路径（电影/剧集）不需要番号：有标题或外部 ID 就能直接刮
-    if (!film.dvdid && libraryNeedsCode()) {
-      await openFilm(filmId);
+    if (!film.dvdid) {
+      // 「填写番号」要直接进资料编辑页，并聚焦番号输入框
+      await openFilm(filmId, { edit: true });
       const input = el('library-film-dialog')?.querySelector('[data-lib-field="dvdid"]');
       input?.focus();
       input?.select();
@@ -2429,16 +1984,6 @@
       openPlayer(event.target.closest('[data-lib-play]').dataset.libPlay);
       return;
     }
-    if (event.target.closest('#library-player-prev')) {
-      event.preventDefault();
-      playAdjacentEpisode(-1);
-      return;
-    }
-    if (event.target.closest('#library-player-next')) {
-      event.preventDefault();
-      playAdjacentEpisode(1);
-      return;
-    }
     if (event.target.closest('#library-player-mode')) {
       event.preventDefault();
       switchPlaybackMode();
@@ -2496,6 +2041,18 @@
       openActress(actressLink.dataset.libActress);
       return;
     }
+    const studioLink = event.target.closest('[data-lib-studio]');
+    if (studioLink) {
+      event.preventDefault();
+      openStudio(studioLink.dataset.libStudio);
+      return;
+    }
+    const zoom = event.target.closest('[data-lib-zoom]');
+    if (zoom) {
+      event.preventDefault();
+      openImageZoom(zoom.dataset.libZoom, zoom.dataset.libZoomName);
+      return;
+    }
     if (event.target.closest('#library-group-back')) {
       event.preventDefault();
       state.group = null;
@@ -2510,54 +2067,18 @@
       render();
       return;
     }
-    const openSeriesCard = event.target.closest('[data-lib-series]');
-    if (openSeriesCard) {
-      event.preventDefault();
-      openSeries(openSeriesCard.dataset.libSeries).catch((error) => message(error.message));
-      return;
-    }
-    if (event.target.closest('[data-lib-series-back]')) {
-      event.preventDefault();
-      state.seriesFocus = '';
-      state.seriesInfo = null;
-      state.seasons = [];
-      state.seasonFocus = 0;
-      state.offset = 0;
-      refresh();
-      return;
-    }
     const editTarget = event.target.closest('[data-lib-edit]');
     if (editTarget) {
       event.preventDefault();
-      openFilm(editTarget.dataset.libEdit);
-      return;
-    }
-    const seasonEdit = event.target.closest('[data-lib-season-edit]');
-    if (seasonEdit) {
-      event.preventDefault();
-      openSeasonDialog(Number(seasonEdit.dataset.libSeasonEdit) || 1);
-      return;
-    }
-    const seasonTab = event.target.closest('[data-lib-season]');
-    if (seasonTab) {
-      event.preventDefault();
-      focusSeason(seasonTab.dataset.libSeason).catch((error) => message(error.message));
-      return;
-    }
-    const scrollButton = event.target.closest('[data-lib-scroll]');
-    if (scrollButton) {
-      event.preventDefault();
-      const strip = el('library-episode-strip');
-      if (strip && typeof strip.scrollBy === 'function') {
-        const direction = Number(scrollButton.dataset.libScroll) || 1;
-        strip.scrollBy({ left: direction * Math.max(280, (strip.clientWidth || 0) * 0.85), behavior: 'smooth' });
-      }
+      // 从「查看详情」进资料编辑：先关详情，再打开编辑页
+      el('library-jav-detail-dialog')?.close();
+      openFilm(editTarget.dataset.libEdit, { edit: true });
       return;
     }
     const refreshTarget = event.target.closest('[data-lib-refresh]');
     if (refreshTarget) {
       event.preventDefault();
-      refreshSeries(refreshTarget.dataset.libRefresh);
+      refreshFilm(refreshTarget.dataset.libRefresh);
       return;
     }
     const open = event.target.closest('[data-lib-open]');
@@ -2572,18 +2093,12 @@
       scrapeFilm(scrape.dataset.libScrape);
       return;
     }
-    const choose = event.target.closest('[data-lib-choose]');
-    if (choose) {
-      event.preventDefault();
-      chooseCandidate(choose.dataset.libChoose, choose.dataset.tmdbId);
-      return;
-    }
-    if (event.target.closest('[data-lib-candidates-close]')) {
-      el('lib-candidates')?.classList.add('hidden');
-      return;
-    }
     if (event.target.closest('#library-more')) {
       loadFilms({ append: true }).then(render).catch((error) => message(error.message));
+      return;
+    }
+    if (event.target.closest('#library-film-clear')) {
+      clearFilmFields();
       return;
     }
     if (event.target.closest('[data-lib-nfo-reload]')) {
@@ -2621,8 +2136,6 @@
         .finally(() => { button.disabled = false; });
       return;
     }
-    if (event.target.closest('#library-season-scrape')) { scrapeSeason(); return; }
-    if (event.target.closest('#library-season-save')) { saveSeasonNfo(); return; }
     if (event.target.closest('#library-film-save')) { saveFilm({ scrape: false }); return; }
     if (event.target.closest('#library-film-scrape')) { saveFilm({ scrape: true }); return; }
   });
@@ -2658,8 +2171,7 @@
       addFolder();
       return;
     }
-    if (event.target.id === 'library-settings-form' || event.target.id === 'library-film-form'
-        || event.target.id === 'library-season-form') {
+    if (event.target.id === 'library-settings-form' || event.target.id === 'library-film-form') {
       event.preventDefault();
       return;
     }
@@ -2688,12 +2200,9 @@
     batchScrape,
     // 纯函数，供离线测试使用
     internals: {
-      cardMarkup, statsMarkup, filterParams, detailMarkup, state, toneFor, tabsMarkup, foldersMarkup,
+      cardMarkup, statsMarkup, filterParams, detailMarkup, javDetailMarkup, state, toneFor, tabsMarkup, foldersMarkup,
       groupCardsMarkup, groupCoverMarkup, applyPosterTier,
-      // 剧集库：卡片、剧集头部、季标签 + 分集行
-      seriesCardMarkup, seriesHeaderMarkup, episodesMarkup, episodeRowMarkup, render, gridMarkup,
-      activeKind, seriesMode, SEASON_LABEL, episodeLabel, episodeNeighbors, groupNavMarkup, updateEpisodeNav,
-      detailMarkup, parseSeasonNfo, buildSeasonNfo,
+      render, gridMarkup, groupNavMarkup,
       // 媒体库设置：预设下拉框的异步回填（选中值必须一并传入）
       fillPresets,
     },

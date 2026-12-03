@@ -3,7 +3,8 @@
 设计目标
 ========
 * 后台预先写好各种刮削器：内置站点爬虫（vendor/JavSP/javsp/web/*.py）+
-  随本程序发布的「插件」刮削器（PLUGIN_SOURCES，例如带 API Key 的 TMDb）。
+  用户自定义的插件刮削器（data/crawlers/*.py）。本程序只做番号刮削，
+  不再内置按标题/剧集取资料的插件。
 * 每块积木都有稳定的 id（= 引擎里的模块名）、展示名、说明、类型、
   推荐分类、以及可编辑的配置项（settings_schema）。
 * 用户在管理页只做「启用 / 停用 + 编辑配置」，在预设页勾选要用的积木，
@@ -15,6 +16,7 @@
 新增一块积木只需两步：在 CATALOG 加一条定义，在 PLUGIN_SOURCES 加源码
 （内置站点爬虫则无需源码，引擎自带）。插件源码遵循引擎约定：
 模块级 ``parse_data(movie: MovieInfo)``，就地填充字段。
+当前 PLUGIN_SOURCES 为空：自定义刮削器从 data/crawlers 读取。
 """
 from __future__ import annotations
 
@@ -56,26 +58,6 @@ def _field(key: str, label: str, *, secret: bool = False, required: bool = False
     }
 
 
-TMDB_SETTINGS_SCHEMA = [
-    _field("api_key", "TMDb API Key", secret=True, required=True,
-           placeholder="v3 API Key（32 位十六进制）",
-           help_text="在 TMDb 账号设置 → API 中申请。密钥只保存在本机 data/crawler-settings.json，不会写进预设或日志。"),
-    _field("base_url", "API 地址", default="https://api.tmdb.org/3",
-           placeholder="https://api.tmdb.org/3",
-           help_text="可换成可用镜像。只填域名也可以（会自动补 https:// 与 /3），例如 api.tmdb.org。"),
-    _field("image_base", "图片地址", default="https://image.tmdb.org/t/p",
-           placeholder="https://image.tmdb.org/t/p",
-           help_text="海报 / 背景图前缀。只填域名也可以，会自动补 https://。"),
-    _field("language", "语言", default="zh-CN", placeholder="zh-CN / en-US / ja-JP"),
-]
-
-LOCAL_JSON_SETTINGS_SCHEMA = [
-    _field("json_path", "资料 JSON 路径", required=True,
-           placeholder="例如 D:\\metadata\\movies.json",
-           help_text='本地 JSON，形如 {"ABC-123": {"title": "...", "cover": "https://..."}}。番号作为查询键。'),
-]
-
-
 # 能力（capability）—— 刮削器「能做什么」。
 #
 # 这是**后端内部概念**，用户不需要理解，也不能在界面上修改：
@@ -86,8 +68,6 @@ LOCAL_JSON_SETTINGS_SCHEMA = [
 # （上游 info_summary 的既有行为：前一个来源拿到的字段优先）。
 CAPABILITIES: dict[str, dict] = {
     "movie_by_code": {"label": "番号刮削", "description": "按番号取影片资料"},
-    "movie_by_title": {"label": "标题刮削", "description": "按标题搜索影片"},
-    "tv_by_title": {"label": "剧集刮削", "description": "按标题搜索电视剧"},
     "actress_by_code": {"label": "演员（番号）", "description": "按番号取演员信息"},
     "actress_by_name": {"label": "演员（姓名）", "description": "按演员名取资料"},
     "series_by_code": {"label": "系列", "description": "按番号取系列信息"},
@@ -214,22 +194,6 @@ CATALOG: list[dict] = [
          provides=["movie_by_code"],
          fields=["title", "cover", "genre", "actress"],
          description="Arzon 独立影片资料。", sample="SSIS-001"),
-
-    # 随程序发布的插件刮削器（源码见 PLUGIN_SOURCES）。
-    _def("tmdb", "TMDb（API）", "plugin", "api",
-         provides=["movie_by_title", "tv_by_title"],
-         fields=["title", "cover", "big_cover", "plot", "genre", "score",
-                 "publish_date", "director", "actress"],
-         description="通用影视元数据，按标题查询 TMDb。需要 API Key；用于普通电影与剧集——"
-                     "番号类影片请用「番号刮削」的站点爬虫。",
-         homepage="https://www.themoviedb.org", sample="流浪地球",
-         settings_schema=TMDB_SETTINGS_SCHEMA, enabled_by_default=False),
-    _def("local_json", "本地资料表", "plugin", "local",
-         provides=["movie_by_code"],
-         fields=["title", "cover", "plot", "genre", "actress", "director", "publish_date"],
-         description="离线积木：从本机 JSON 文件按番号读取资料，不需要联网，可用于手工补录或兜底。",
-         sample="ABC-123", settings_schema=LOCAL_JSON_SETTINGS_SCHEMA,
-         enabled_by_default=False),
 ]
 
 CATALOG_BY_NAME = {item["name"]: item for item in CATALOG}
@@ -239,284 +203,7 @@ CATALOG_BY_NAME = {item["name"]: item for item in CATALOG}
 # 2. 插件源码（随程序发布，激活时物化到 data/crawlers/ 供引擎按模块名导入）
 # ---------------------------------------------------------------------------
 
-_PLUGIN_COMMON = '''
-import json
-import os
-
-_NAME = {name!r}
-
-
-def _settings():
-    """读取管理页保存的配置（文件路径由 JAVSP_WEB_SCRAPER_SETTINGS 传入）。"""
-    path = os.environ.get("JAVSP_WEB_SCRAPER_SETTINGS", "")
-    if not path or not os.path.isfile(path):
-        return {{}}
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-        value = (data.get("settings") or {{}}).get(_NAME) or {{}}
-        return value if isinstance(value, dict) else {{}}
-    except (OSError, ValueError):
-        return {{}}
-
-
-def _proxies():
-    try:
-        from javsp.config import Cfg
-        proxy = Cfg().network.proxy_server
-        if proxy:
-            return {{"http": str(proxy), "https": str(proxy)}}
-    except Exception:
-        pass
-    return None
-
-
-def _require(cfg, key, label):
-    value = str(cfg.get(key) or "").strip()
-    if not value:
-        raise RuntimeError("%s 未配置%s，请在「刮削器管理」中填写" % (_NAME, label))
-    return value
-
-
-def _normalize_base(value, default, api_version="/3"):
-    """把用户填的地址补全成可用的 URL。
-
-    用户常见填法：api.tmdb.org / api.tmdb.org/3 / http://api.tmdb.org/3
-    统一补 https:// 前缀；没写版本号的按需补上（api_version 为空则不补）。
-    """
-    text = str(value or "").strip()
-    if not text:
-        return default
-    if not text.lower().startswith(("http://", "https://")):
-        text = "https://" + text.lstrip("/")
-    text = text.rstrip("/")
-    if api_version:
-        version = api_version.strip("/")
-        # 已经是 .../3 之类就不重复添加
-        if not text.rstrip("/").endswith("/" + version) and not text.endswith("/" + version):
-            text = text + "/" + version
-    return text
-
-
-def _query(movie):
-    return str(movie.dvdid or movie.cid or "").strip()
-'''
-
-_TMDB_BODY = '''
-def _pick_result(results, year, date_key="release_date"):
-    """在搜索结果里挑最合适的一条。
-
-    有年份时优先同年份；否则取第一条。返回 (item, ambiguous)。
-    ambiguous=True 表示有多条且年份无法消歧，调用方可以据此提示用户手选。
-    """
-    if not results:
-        return None, False
-    if year:
-        for item in results:
-            date = str(item.get(date_key) or item.get("release_date") or item.get("first_air_date") or "")
-            if date[:4] == str(year):
-                return item, False
-    return results[0], len(results) > 1
-
-
-def parse_data(movie: "MovieInfo"):
-    """TMDb API 刮削器。
-
-    查询来源（按优先级）：
-      1. movie._query_external_id["tmdb"]  —— 已确定 ID，直取，无歧义
-      2. movie._query_title                —— 标题路径（普通电影 / 剧集）
-      3. movie.dvdid / movie.cid           —— 兜底（番号型也能搜，命中率低）
-    """
-    import requests
-
-    cfg = _settings()
-    api_key = _require(cfg, "api_key", " API Key")
-    base = _normalize_base(
-        cfg.get("base_url"), default="https://api.themoviedb.org/3", api_version="/3")
-    image_base = _normalize_base(
-        cfg.get("image_base"), default="https://image.tmdb.org/t/p", api_version="")
-    language = str(cfg.get("language") or "zh-CN")
-
-    external = getattr(movie, "_query_external_id", None) or {}
-    known_id = str(external.get("tmdb") or "").strip()
-    title = str(getattr(movie, "_query_title", "") or "").strip()
-    year = getattr(movie, "_query_year", None)
-    # 剧集走 /tv 接口；电影走 /movie
-    is_series = str(getattr(movie, "_query_kind", "") or "") == "series"
-    endpoint = "tv" if is_series else "movie"
-    search_path = "/search/tv" if is_series else "/search/movie"
-    date_key = "first_air_date" if is_series else "release_date"
-    year_param = "first_air_date_year" if is_series else "year"
-    query = title or _query(movie)
-    if not known_id and not query:
-        return
-
-    session = requests.Session()
-    if known_id:
-        movie_id = known_id
-        summary = {}
-    else:
-        params = {"api_key": api_key, "query": query, "language": language,
-                  "include_adult": "true"}
-        if year:
-            params[year_param] = str(year)
-        resp = session.get(base + search_path, params=params, timeout=20, proxies=_proxies())
-        resp.raise_for_status()
-        results = (resp.json() or {}).get("results") or []
-        if not results:
-            raise RuntimeError("TMDb 未找到匹配%s: %s" % ("剧集" if is_series else "影片", query))
-        picked, ambiguous = _pick_result(results, year, date_key=date_key)
-        movie_id = picked.get("id")
-        summary = picked
-        if ambiguous:
-            # 不用抛异常：仍然给出最可能的结果，同时把候选记下来供界面提示。
-            # 候选带上海报/年份/评分，用户才能分辨同名影片。
-            movie._tmdb_candidates = [
-                {"tmdb_id": item.get("id"),
-                 "title": item.get("title") or item.get("name") or item.get("original_title") or "",
-                 "original_title": item.get("original_title") or item.get("original_name") or "",
-                 "year": str(item.get(date_key) or "")[:4],
-                 "release_date": item.get(date_key) or "",
-                 "score": round(float(item.get("vote_average") or 0), 1),
-                 "poster": (image_base + "/w200" + item["poster_path"]) if item.get("poster_path") else "",
-                 "overview": (item.get("overview") or "")[:160]}
-                for item in results[:10] if item.get("id")
-            ]
-
-    append = "credits,external_ids,aggregate_credits" if is_series else "credits,external_ids"
-    detail = session.get(
-        base + "/" + endpoint + "/" + str(movie_id),
-        params={"api_key": api_key, "language": language, "append_to_response": append},
-        timeout=20, proxies=_proxies(),
-    )
-    detail.raise_for_status()
-    data = detail.json() or {}
-
-    # 回写外部 ID：下次按 ID 直取，不再搜索
-    movie.tmdb_id = str(movie_id)
-    imdb_id = str((data.get("external_ids") or {}).get("imdb_id") or "").strip()
-    if imdb_id:
-        movie.imdb_id = imdb_id
-
-    movie.url = "https://www.themoviedb.org/%s/%s" % (endpoint, movie_id)
-    movie.title = (data.get("name") if is_series else data.get("title")) \
-        or summary.get("title") or summary.get("name") or movie.title
-    movie.ori_title = data.get("original_name" if is_series else "original_title") or movie.ori_title
-    movie.plot = data.get("overview") or movie.plot
-    movie.publish_date = data.get(date_key) or movie.publish_date
-    if data.get("vote_average") is not None:
-        try:
-            movie.score = "%.2f" % float(data["vote_average"])
-        except (TypeError, ValueError):
-            pass
-    if data.get("runtime"):
-        movie.duration = str(data["runtime"])
-    elif is_series:
-        # 剧集没有单集时长；用每集平均时长
-        runs = data.get("episode_run_time") or []
-        if runs:
-            movie.duration = str(runs[0])
-    poster = data.get("poster_path") or summary.get("poster_path")
-    if poster:
-        movie.cover = image_base + "/original" + poster
-    backdrop = data.get("backdrop_path") or summary.get("backdrop_path")
-    if backdrop:
-        movie.big_cover = image_base + "/original" + backdrop
-    genres = [g.get("name") for g in (data.get("genres") or []) if g.get("name")]
-    if genres:
-        movie.genre = genres
-    credits = data.get("credits") or {}
-    directors = [c.get("name") for c in (credits.get("crew") or [])
-                 if c.get("job") == "Director" and c.get("name")]
-    if directors:
-        movie.director = directors[0]
-    if is_series:
-        # 剧集的演员在 aggregate_credits 里
-        series_cast = data.get("aggregate_credits") or {}
-        cast = [c.get("name") for c in (series_cast.get("cast") or []) if c.get("name")][:20]
-    else:
-        cast = [c.get("name") for c in (credits.get("cast") or []) if c.get("name")][:20]
-    if cast:
-        movie.actress = cast
-    companies = [c.get("name") for c in (data.get("production_companies") or []) if c.get("name")]
-    if companies and not movie.producer:
-        movie.producer = companies[0]
-
-
-def parse_season(tmdb_id, season, language="zh-CN", image_base=None,
-                 api_key=None, base_url=None):
-    """取一整季的分集资料（标题 / 简介 / 播出日期 / 时长 / 剧照）。
-
-    一次请求就能拿回整季，写入每集的 <episodedetails> NFO。
-    返回 {"season": int, "name": str, "overview": str, "poster": str,
-          "episodes": [{episode, title, plot, air_date, runtime, still}, ...]}
-    """
-    import requests
-
-    if not api_key:
-        raise RuntimeError("TMDb 未配置 API Key，请在「刮削器管理」中填写")
-    base = _normalize_base(base_url, default="https://api.themoviedb.org/3", api_version="/3")
-    image_base = _normalize_base(image_base, default="https://image.tmdb.org/t/p", api_version="")
-    resp = requests.get(
-        "%s/tv/%s/season/%s" % (base, tmdb_id, season),
-        params={"api_key": api_key, "language": language},
-        timeout=30, proxies=_proxies())
-    resp.raise_for_status()
-    data = resp.json() or {}
-    episodes = []
-    for item in data.get("episodes") or []:
-        number = item.get("episode_number")
-        if number is None:
-            continue
-        still = item.get("still_path")
-        episodes.append({
-            "episode": int(number),
-            "title": item.get("name") or "",
-            "plot": item.get("overview") or "",
-            "air_date": item.get("air_date") or "",
-            "runtime": int(item.get("runtime") or 0),
-            "still": (image_base + "/original" + still) if still else "",
-        })
-    poster = data.get("poster_path")
-    return {
-        "season": int(season),
-        "name": data.get("name") or "",
-        "overview": data.get("overview") or "",
-        "poster": (image_base + "/original" + poster) if poster else "",
-        "episodes": episodes,
-    }
-'''
-
-_LOCAL_JSON_BODY = '''
-def parse_data(movie: "MovieInfo"):
-    """离线积木：按番号从本地 JSON 读取资料。"""
-    cfg = _settings()
-    path = _require(cfg, "json_path", " JSON 路径")
-    query = _query(movie)
-    if not query:
-        return
-    with open(path, "r", encoding="utf-8") as fh:
-        table = json.load(fh)
-    if not isinstance(table, dict):
-        raise RuntimeError("本地资料表必须是 {番号: {字段: 值}} 形式")
-    record = table.get(query) or table.get(query.upper()) or table.get(query.lower())
-    if not isinstance(record, dict):
-        raise RuntimeError("本地资料表中没有 %s" % query)
-    allowed = {
-        "url", "plot", "cover", "big_cover", "genre", "score", "title",
-        "ori_title", "magnet", "serial", "actress", "director", "duration",
-        "producer", "publisher", "uncensored", "publish_date", "preview_pics",
-        "preview_video",
-    }
-    for key, value in record.items():
-        if key in allowed and value not in (None, "", []):
-            setattr(movie, key, value)
-'''
-
-PLUGIN_SOURCES: dict[str, str] = {
-    name: (_PLUGIN_COMMON.format(name=name) + body)
-    for name, body in (("tmdb", _TMDB_BODY), ("local_json", _LOCAL_JSON_BODY))
-}
+PLUGIN_SOURCES: dict[str, str] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -929,17 +616,6 @@ def evaluate_result(data: dict, sample: str, capability: str) -> tuple[bool, str
             return False, "未解析出演员姓名"
         return True, "演员资料解析正常"
 
-    if capability == "movie_by_title":
-        title = str((data or {}).get("title") or "").strip()
-        if not title:
-            return False, "未解析出标题"
-        # 标题型查询命中同名作品是正常结果；用其它字段佐证「确实拿到了详情」。
-        if filled("cover") or filled("plot") or filled("genre") or filled("publish_date"):
-            return True, "标题资料解析正常"
-        if title.casefold() == str(sample or "").strip().casefold():
-            return False, "只拿到标题，缺少封面 / 剧情等详情字段"
-        return True, "标题资料解析正常"
-
     # movie_by_code 及其它
     title = str((data or {}).get("title") or "").strip()
     if not title:
@@ -972,129 +648,52 @@ def catalog() -> list[dict]:
 # 5. 刮削路径推导
 # ---------------------------------------------------------------------------
 
-# 刮削路径：由「预设里选了哪些刮削器」自动推导，不需要用户声明。
+# JavSP 只做番号刮削：预设类型与刮削路径固定为 JAV，不再做能力推导。
 PATHS: dict[str, dict] = {
     "jav": {"label": "JAV", "description": "按番号刮削；影片必须有番号"},
-    "title": {"label": "电影 / 剧集", "description": "按标题刮削；不需要番号"},
-    "hybrid": {"label": "JAV + 电影", "description": "有番号按番号刮，没有则按标题刮"},
-    "none": {"label": "未配置", "description": "该预设还没有选择刮削器"},
 }
 
-_JAV_CAPABILITIES = {"movie_by_code"}
-_TITLE_CAPABILITIES = {"movie_by_title", "tv_by_title"}
-
-# 预设类型：决定建库时走哪条刮削链路，也决定设置面板显示哪些项。
 PRESET_KINDS = {
     "jav": {
         "label": "JAV",
         "description": "按番号刮削日本影片；使用完整 JavSP 整理流程（番号识别、分类、封面裁剪、文件整理）。",
     },
-    "media": {
-        "label": "电影 / 剧集",
-        "description": "按标题或 TMDb/Imdb ID 刮削普通影视；不认番号，不做整理与裁剪。",
-    },
-}
-
-# 「电影 / 剧集」预设真正生效的设置。不在列表里的一律不读取、不展示。
-MEDIA_PRESET_KEEP = {
-    # 扫描器：只保留筛选文件的那几项
-    "scanner": ("minimum_size", "ignore_folders", "extensions",
-                "strm_ignore_minimum_size"),
-    # 刮削器：只有一份有序列表
-    "crawler": ("scrapers",),
 }
 
 
 def preset_kind(preset: dict) -> str:
-    """预设类型；老预设没有 kind 时按刮削器能力推断。"""
-    declared = str((preset or {}).get("kind") or "").strip().lower()
-    if declared in PRESET_KINDS:
-        return declared
-    try:
-        resolved = resolve_path(str((preset or {}).get("id") or "default"))
-        return "media" if resolved.get("path") in ("title", "hybrid") else "jav"
-    except Exception:  # noqa: BLE001 - 推断失败按 JAV 处理，保守
-        return "jav"
-
-
-def trim_media_preset(form: dict) -> dict:
-    """把影视预设裁剪成「只有真正生效的设置」。
-
-    JavSP 的整理 / 裁剪 / 剧照 / 番号规则对标题路径完全不起作用，
-    留着只会让人以为那些设置坏了，所以保存时直接丢掉。
-    """
-    form = form if isinstance(form, dict) else {}
-    trimmed: dict = {}
-    for section, keys in MEDIA_PRESET_KEEP.items():
-        source = form.get(section)
-        if not isinstance(source, dict):
-            continue
-        kept = {key: source[key] for key in keys if key in source}
-        if kept:
-            trimmed[section] = kept
-    return trimmed
+    """预设类型固定为 JAV。"""
+    return "jav"
 
 
 def resolve_path(preset_id: str) -> dict:
-    """根据预设里启用的刮削器推导刮削路径。
-
-    返回 {"path": jav|title|hybrid|none, "scrapers": [...], "label": "...",
-          "description": "...", "warnings": [...]}
-    """
+    """刮削路径固定为 jav，只回报该预设选了哪些刮削器。"""
     from .storage import get_preset
 
     preset = get_preset(preset_id or "default") or get_preset("default") or {}
-    crawler = preset.get("form") if isinstance(preset.get("form"), dict) else {}
-    crawler = crawler.get("crawler") if isinstance(crawler.get("crawler"), dict) else {}
-    # 与 tasks._flatten_preset_scrapers 保持同一读取口径
+    form = preset.get("form") if isinstance(preset.get("form"), dict) else {}
+    crawler = form.get("crawler") if isinstance(form.get("crawler"), dict) else {}
     chosen = crawler.get("scrapers")
-    if not isinstance(chosen, list):
+    names: list[str] = []
+    if isinstance(chosen, list):
+        names = [str(item).strip() for item in chosen if str(item).strip()]
+    else:
         selection = crawler.get("selection")
-        chosen = []
         if isinstance(selection, dict):
             keys = ["normal"] + [key for key in selection if key != "normal"]
             for key in keys:
-                names = selection.get(key)
-                if isinstance(names, list):
-                    chosen.extend(str(item).strip() for item in names if str(item).strip())
+                items = selection.get(key)
+                if isinstance(items, list):
+                    names.extend(str(item).strip() for item in items if str(item).strip())
     disabled = disabled_names()
-    names = [str(item).strip() for item in chosen
-             if str(item).strip() and str(item).strip() not in disabled]
-
-    capabilities: set[str] = set()
+    names = [name for name in names if name not in disabled]
     available = set(available_names())
-    warnings: list[str] = []
-    for name in names:
-        if name not in available:
-            warnings.append("刮削器 %s 不存在，将被忽略" % name)
-            continue
-        capabilities.update(catalog_entry(name).get("provides") or [])
-
-    has_jav = bool(capabilities & _JAV_CAPABILITIES)
-    has_title = bool(capabilities & _TITLE_CAPABILITIES)
-    # 预设里显式声明的类型优先：用户建的是「影视」预设，就一定是标题路径，
-    # 不会因为顺手加了个番号型刮削器就被判成 hybrid 而走 JAV 引擎。
-    declared = str(preset.get("kind") or "").strip().lower()
-    if declared == "media":
-        path = "title" if names else "none"
-    elif declared == "jav":
-        path = "jav" if names else "none"
-    elif has_jav and has_title:
-        path = "hybrid"
-    elif has_jav:
-        path = "jav"
-    elif has_title:
-        path = "title"
-    else:
-        path = "none"
-    if path == "none" and not names:
+    warnings = ["刮削器 %s 不存在，将被忽略" % name for name in names if name not in available]
+    if not names:
         warnings.append("该预设还没有选择刮削器")
-    elif path == "none":
-        warnings.append("所选刮削器都不提供影片资料（缺少番号或标题能力）")
-
-    meta = PATHS[path]
+    meta = PATHS["jav"]
     return {
-        "path": path,
+        "path": "jav",
         "scrapers": names,
         "label": meta["label"],
         "description": meta["description"],

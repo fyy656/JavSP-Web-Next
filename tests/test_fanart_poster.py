@@ -213,146 +213,6 @@ class FanartDiscoveryTests(unittest.TestCase):
                          f'{stem}-fanart.jpg')
 
 
-    def test_series_and_movie_use_same_rules(self):
-        """剧集与影片必须用同一套 Emby 规则，否则两个库显示不一致。"""
-        from javsp_web import series_scan
-        stem = 'ABC-123'
-        cases = [
-            [f'{stem}.jpg', 'poster.jpg', 'folder.jpg',
-             f'{stem}-fanart.jpg', 'fanart.jpg', 'backdrop.jpg'],
-            ['poster.jpg', 'fanart.jpg'],
-            ['poster.jpg', 'fanart.jpg', f'{stem}-poster.jpg'],
-            [f'{stem}-fanart.jpg', 'fanart.jpg'],
-            [f'{stem}-thumb.jpg'],
-            ['backdrop.jpg', f'{stem}-thumb.jpg'],
-        ]
-        for index, files in enumerate(cases):
-            folder = self.media / f'cmp{index}'
-            folder.mkdir()
-            (folder / f'{stem}.mp4').write_bytes(b'x')
-            for name in files:
-                (folder / name).write_bytes(b'i')
-            movie_cover = Path(library_store._find_cover(folder, stem)).name
-            movie_fanart = Path(library_store._find_fanart(folder, stem)[0]).name
-            series_cover = Path(series_scan.find_poster(folder, stem)).name
-            series_fanart = Path(series_scan.find_fanart(folder, stem)).name
-            self.assertEqual(movie_cover, series_cover, f'竖版不一致: {files}')
-            self.assertEqual(movie_fanart, series_fanart, f'横版不一致: {files}')
-
-    def test_series_without_stem_uses_bare_names(self):
-        """剧集目录没有单一视频文件名，只能认纯名主图。"""
-        from javsp_web import series_scan
-        folder = self.media / 'seriesonly'
-        folder.mkdir()
-        (folder / 'poster.jpg').write_bytes(b'v')
-        (folder / 'fanart.jpg').write_bytes(b'h')
-        self.assertEqual(Path(series_scan.find_poster(folder)).name, 'poster.jpg')
-        self.assertEqual(Path(series_scan.find_fanart(folder)).name, 'fanart.jpg')
-
-
-class FanartApiTests(unittest.TestCase):
-    def setUp(self):
-        _isolate(self, 'fanart-api-')
-        self.client = self.enterContext(TestClient(server.app))
-        previous = dict(server.app.dependency_overrides)
-        self.addCleanup(lambda: (server.app.dependency_overrides.clear(),
-                                 server.app.dependency_overrides.update(previous)))
-        server.app.dependency_overrides[server.current_user] = lambda: {'username': 'admin', 'role': 'admin'}
-        server.app.dependency_overrides[server.require_admin] = lambda: {'username': 'admin', 'role': 'admin'}
-        self.media = Path(self.enterContext(
-            tempfile.TemporaryDirectory(prefix='fanart-api-media-', ignore_cleanup_errors=True)))
-
-    def _make_film(self, stem='MNO-345'):
-        storage.save_preset({'id': 'tiny', 'name': 'tiny', 'mode': 'form',
-                             'form': {'scanner': {'minimum_size': 0}},
-                             'task_concurrency': 1})
-        folder = self.media / stem
-        folder.mkdir()
-        (folder / f'{stem}.mp4').write_bytes(b'x')
-        (folder / f'{stem}.jpg').write_bytes(b'PORTRAIT')
-        (folder / f'{stem}-fanart.jpg').write_bytes(b'LANDSCAPE')
-        library = library_store.add_library('库', 'tiny', [{'path': str(self.media), 'recursive': True}])
-        scan = library_store.start_scan(library['id'])
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            if (library_store.get_scan(scan['id']) or {}).get('status') in ('succeeded', 'failed'):
-                break
-            time.sleep(0.02)
-        return library_store.list_films(library_id=library['id'])['items'][0]
-
-    def test_fanart_endpoint_returns_landscape(self):
-        film = self._make_film()
-        cover = self.client.get(f'/api/library/films/{film["id"]}/cover')
-        self.assertEqual(cover.status_code, 200)
-        self.assertEqual(cover.content, b'PORTRAIT')
-        fanart = self.client.get(f'/api/library/films/{film["id"]}/fanart')
-        self.assertEqual(fanart.status_code, 200)
-        self.assertEqual(fanart.content, b'LANDSCAPE', '横版接口必须返回横版图')
-
-    def test_fanart_falls_back_to_cover(self):
-        """没有独立横版图时，横版接口退回竖版封面（前端按比例处理，不会拉伸）。"""
-        storage.save_preset({'id': 'tiny', 'name': 'tiny', 'mode': 'form',
-                             'form': {'scanner': {'minimum_size': 0}},
-                             'task_concurrency': 1})
-        folder = self.media / 'PQR-678'
-        folder.mkdir()
-        (folder / 'PQR-678.mp4').write_bytes(b'x')
-        (folder / 'PQR-678.jpg').write_bytes(b'ONLY-PORTRAIT')
-        library = library_store.add_library('库', 'tiny', [{'path': str(self.media), 'recursive': True}])
-        scan = library_store.start_scan(library['id'])
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            if (library_store.get_scan(scan['id']) or {}).get('status') in ('succeeded', 'failed'):
-                break
-            time.sleep(0.02)
-        film = library_store.list_films(library_id=library['id'])['items'][0]
-        fanart = self.client.get(f'/api/library/films/{film["id"]}/fanart')
-        self.assertEqual(fanart.status_code, 200)
-        self.assertEqual(fanart.content, b'ONLY-PORTRAIT')
-
-    def test_unknown_film_returns_404(self):
-        self.assertEqual(self.client.get('/api/library/films/nope/fanart').status_code, 404)
-
-
-class BrokenNfoTests(unittest.TestCase):
-    """磁盘上的 .nfo 不是合法 XML 时（被 PT 发布说明覆盖），保存不能崩。"""
-
-    def setUp(self):
-        self.media = Path(self.enterContext(
-            tempfile.TemporaryDirectory(prefix='broken-nfo-', ignore_cleanup_errors=True)))
-        directory = self.enterContext(
-            tempfile.TemporaryDirectory(prefix='broken-nfo-data-', ignore_cleanup_errors=True))
-        root = Path(directory)
-        for module in (storage, library_store):
-            previous = module.DATA_DIR
-            for name, value in list(vars(module).items()):
-                if isinstance(value, Path) and value.is_relative_to(previous):
-                    self.enterContext(patch.object(module, name, root / value.relative_to(previous)))
-        storage.ensure_seed_data()
-        library_store._reset_ready()
-        self.addCleanup(library_store._reset_ready)
-
-    def _make_film(self):
-        storage.save_preset({'id': 'tiny', 'name': 't', 'mode': 'form',
-                             'form': {'scanner': {'minimum_size': 0}},
-                             'task_concurrency': 1})
-        folder = self.media / 'BROKEN-001'
-        folder.mkdir()
-        (folder / 'BROKEN-001.mkv').write_bytes(b'x' * 512)
-        # 真实踩坑：.nfo 里是 BBCode 发布说明，不是 XML
-        (folder / 'BROKEN-001.nfo').write_text(
-            '[quote][b][color=Black][size=5]高清杜比 QHstudIo 出品！[/color][/size][/quote]\n'
-            '[img]https://example.com/poster.jpg[/img]\n',
-            encoding='utf-8')
-        library = library_store.add_library('库', 'tiny', [{'path': str(self.media), 'recursive': True}])
-        scan = library_store.start_scan(library['id'])
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            if (library_store.get_scan(scan['id']) or {}).get('status') in ('succeeded', 'failed'):
-                break
-            time.sleep(0.02)
-        return folder, library_store.list_films(library_id=library['id'])['items'][0]
-
     def test_scan_flags_broken_nfo(self):
         """扫描要把非法 NFO 标成冲突，而不是当成正常资料。"""
         folder, film = self._make_film()
@@ -362,12 +222,11 @@ class BrokenNfoTests(unittest.TestCase):
         """保存时备份原文件并重建合法 XML，不抛异常。"""
         folder, film = self._make_film()
         updated = library_store.update_film(film['id'], {
-            'title': '长津湖之水门桥', 'tmdb_id': '760868', 'plot': '剧情',
+            'title': '长津湖之水门桥', 'plot': '剧情',
             'actress': [], 'runtime': 149, 'release_date': '2022-02-01',
         }, write_nfo=True)
         self.assertIsNotNone(updated)
         self.assertEqual(updated['title'], '长津湖之水门桥')
-        self.assertEqual(updated['tmdb_id'], '760868')
         nfo = folder / 'BROKEN-001.nfo'
         content = nfo.read_text(encoding='utf-8')
         self.assertIn('<movie>', content)

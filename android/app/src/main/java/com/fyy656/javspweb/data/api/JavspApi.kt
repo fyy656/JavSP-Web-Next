@@ -16,7 +16,6 @@ import com.fyy656.javspweb.data.model.ProgressRequest
 import com.fyy656.javspweb.data.model.ScanResponse
 import com.fyy656.javspweb.data.model.ScrapeRequest
 import com.fyy656.javspweb.data.model.ScrapeResponse
-import com.fyy656.javspweb.data.model.SeriesSeasonsResponse
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.GET
@@ -71,9 +70,6 @@ interface JavspApi {
         @Path("id") id: String,
         @Body body: FilmUpdateRequest,
     ): Response<FilmResponse>
-
-    @GET("api/library/series/{id}/seasons")
-    suspend fun seriesSeasons(@Path("id") id: String): Response<SeriesSeasonsResponse>
 
     @POST("api/library/libraries/{id}/scan")
     suspend fun scan(@Path("id") id: String): Response<ScanResponse>

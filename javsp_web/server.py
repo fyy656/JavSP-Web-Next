@@ -323,8 +323,6 @@ class PresetBody(BaseModel):
     content: str | None = None
     form: dict = Field(default_factory=dict)
     task_concurrency: int = Field(default=1, ge=1, le=32)
-    # 预设类型：jav（按番号）/ media（按标题）。决定刮削链路与设置面板。
-    kind: Literal["jav", "media"] | None = None
 
 
 class PresetConvertBody(BaseModel):
@@ -795,19 +793,6 @@ def _convert_preset(body: PresetConvertBody) -> dict:
     return {"content": yaml.safe_dump(_deep_merge(base, form), allow_unicode=True, sort_keys=False)}
 
 
-def _preset_kind_for(body: PresetBody, form: dict, fallback: dict | None = None) -> str:
-    """确定预设类型。
-
-    优先用请求里显式声明的 kind；没传时沿用原值；都没有就按刮削器能力推断。
-    """
-    declared = getattr(body, "kind", None)
-    if declared in ("jav", "media"):
-        return declared
-    if fallback and str(fallback.get("kind") or "") in ("jav", "media"):
-        return str(fallback["kind"])
-    return scraper_registry.preset_kind({"form": form})
-
-
 def _prepare_preset(body: PresetBody) -> dict:
     base = _base_config()
     if body.mode == "yaml":
@@ -822,17 +807,11 @@ def _prepare_preset(body: PresetBody) -> dict:
         form = {}
     else:
         form = _normalize_form(body.form, base)
-        # 影视预设先裁掉 JavSP 专用字段，再做校验：
-        # 否则那些「本来就不生效」的设置会因为格式不合法把保存拦下来。
-        if getattr(body, "kind", None) == "media":
-            form = scraper_registry.trim_media_preset(form)
         parsed = form
-    # 影视预设不经过 JavSP 引擎，没必要（也不应该）用 JavSP 的规则校验它
-    if getattr(body, "kind", None) != "media":
-        try:
-            validate_config_data(_deep_merge(base, parsed))
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        validate_config_data(_deep_merge(base, parsed))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"form": form, "parsed": parsed}
 
 
@@ -1210,16 +1189,13 @@ def test_preset_proxy_connectivity(body: ProxyConnectivityTestBody, _: dict = De
 def create_preset(body: PresetBody, _: dict = Depends(require_admin)) -> dict:
     prepared = _prepare_preset(body)
     form = prepared["form"]
-    kind = _preset_kind_for(body, form)
-    if kind == "media":
-        form = scraper_registry.trim_media_preset(form)
     preset = {
         "id": uuid.uuid4().hex[:10],
         "name": body.name,
         "mode": body.mode,
         "content": body.content or "",
         "form": form,
-        "kind": kind,
+        "kind": "jav",
         "task_concurrency": body.task_concurrency,
         "created_at": now_iso(),
         "updated_at": now_iso(),
@@ -1236,11 +1212,8 @@ def update_preset(preset_id: str, body: PresetBody, _: dict = Depends(require_ad
         raise HTTPException(status_code=404, detail="预设不存在")
     prepared = _prepare_preset(body)
     form = prepared["form"]
-    kind = _preset_kind_for(body, form, fallback=current)
-    if kind == "media":
-        form = scraper_registry.trim_media_preset(form)
     current.update({"name": body.name, "mode": body.mode, "content": body.content or "",
-                    "form": form, "kind": kind, "task_concurrency": body.task_concurrency,
+                    "form": form, "kind": "jav", "task_concurrency": body.task_concurrency,
                     "updated_at": now_iso()})
     save_preset(current)
     library_store.invalidate_preset_cache()
@@ -2892,7 +2865,6 @@ class LibraryCreateBody(BaseModel):
     preset_id: str = "default"
     folders: list[dict] = Field(default_factory=list, max_length=50)
     scan: bool = True
-    kind: Literal["movie", "series"] = "movie"
 
 
 class LibraryOrderBody(BaseModel):
@@ -2903,7 +2875,6 @@ class LibraryOrderBody(BaseModel):
 class LibraryUpdateBody(BaseModel):
     name: str | None = Field(default=None, max_length=80)
     preset_id: str | None = None
-    kind: Literal["movie", "series"] | None = None
 
 
 class LibraryFolderBody(BaseModel):
@@ -2977,7 +2948,7 @@ def library_libraries(_: dict = Depends(current_user)) -> dict:
 @app.post("/api/library/libraries", status_code=201)
 def create_library(body: LibraryCreateBody, _: dict = Depends(require_admin)) -> dict:
     try:
-        library = library_store.add_library(body.name, body.preset_id, body.folders, body.kind)
+        library = library_store.add_library(body.name, body.preset_id, body.folders)
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     scan = None
@@ -2999,8 +2970,9 @@ def reorder_libraries(body: LibraryOrderBody, _: dict = Depends(current_user)) -
 def update_library(library_id: str, body: LibraryUpdateBody, _: dict = Depends(require_admin)) -> dict:
     _library_or_404(library_id)
     try:
-        library = library_store.update_library(library_id, name=body.name.strip() if body.name is not None else None,
-                                               preset_id=body.preset_id, kind=body.kind)
+        library = library_store.update_library(
+            library_id, name=body.name.strip() if body.name is not None else None,
+            preset_id=body.preset_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"library": library}
@@ -3070,32 +3042,11 @@ def library_films(library_id: str = "", folder_id: str = "", status: str = "",
                   query: str = Query(default="", max_length=200),
                   group_by: str = "", group: str = Query(default="", max_length=200), sort: str = "updated",
                   direction: Literal["asc", "desc"] = "desc",
-                  kind: str = "", parent: str = "", season: int | None = None,
                   limit: int = Query(default=48, ge=1, le=200), offset: int = Query(default=0, ge=0),
                   _: dict = Depends(current_user)) -> dict:
-    """影片墙 / 剧集墙 / 分集列表共用：kind=series 时额外带季数与集数。"""
-    payload = library_store.list_films(library_id, folder_id, status, query.strip(), group_by, group,
-                                       sort, direction, limit, offset, kind, parent, season)
-    if kind == "series":
-        counts = library_store.series_stats(library_id, parent)
-        for item in payload["items"]:
-            stat = counts.get(item["id"]) or {}
-            item["episode_count"] = stat.get("episodes", 0)
-            item["season_count"] = stat.get("seasons", 0)
-    return payload
-
-
-@app.get("/api/library/series/{film_id}/seasons")
-def library_series_seasons(film_id: str, _: dict = Depends(current_user)) -> dict:
-    """剧集的季列表 + 观看进度：分集是分页的，季标签和「看到哪」必须单独取。"""
-    film = library_store.get_film(film_id)
-    if not film:
-        raise HTTPException(status_code=404, detail="剧集不存在")
-    if film.get("kind") != "series":
-        raise HTTPException(status_code=400, detail="这不是剧集条目")
-    seasons = library_store.series_seasons(film_id)
-    return {"seasons": seasons, "episodes": sum(entry["episodes"] for entry in seasons),
-            "progress": library_store.series_progress(film_id)}
+    """影片墙：按媒体库 / 文件夹 / 状态 / 搜索 / 分类过滤。"""
+    return library_store.list_films(library_id, folder_id, status, query.strip(), group_by, group,
+                                    sort, direction, limit, offset)
 
 
 class LibraryProgressBody(BaseModel):
@@ -3106,7 +3057,7 @@ class LibraryProgressBody(BaseModel):
 @app.put("/api/library/films/{film_id}/progress")
 def library_film_progress(film_id: str, body: LibraryProgressBody,
                           _: dict = Depends(current_user)) -> dict:
-    """记录播放进度（电影与分集共用），跨设备共享。"""
+    """记录播放进度，跨设备共享。"""
     try:
         return {"progress": library_store.save_progress(film_id, body.position, body.duration)}
     except ValueError as exc:
@@ -3120,9 +3071,9 @@ def library_film_progress_clear(film_id: str, _: dict = Depends(current_user)) -
 
 @app.post("/api/library/films/{film_id}/refresh")
 def library_film_refresh(film_id: str, _: dict = Depends(require_admin)) -> dict:
-    """剧集库的「刷新」：重新读取 tvshow.nfo 与分集 NFO（不联网）。"""
+    """按磁盘现状重新读取这部影片的 NFO 与图片（不联网）。"""
     try:
-        film = library_store.refresh_series(film_id)
+        film = library_store.refresh_film(film_id)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"film": film}
@@ -3143,67 +3094,6 @@ def update_library_film(film_id: str, body: LibraryFilmBody, _: dict = Depends(r
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=f"保存资料失败：{exc}") from exc
     return {"film": film}
-
-
-class LibrarySeasonNfoBody(BaseModel):
-    season: int = Field(default=1, ge=0)
-    content: str = ""
-    expected_mtime: float | None = None
-
-
-@app.get("/api/library/series/{film_id}/season-nfo")
-def library_season_nfo(film_id: str, season: int = 1, _: dict = Depends(current_user)) -> dict:
-    """某一季的 season.nfo：多季时放在 Sxx 子目录，单季放在剧集目录。"""
-    try:
-        return library_store.read_season_nfo(film_id, season)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@app.put("/api/library/series/{film_id}/season-nfo")
-def library_season_nfo_write(film_id: str, body: LibrarySeasonNfoBody,
-                             _: dict = Depends(require_admin)) -> dict:
-    try:
-        return library_store.write_season_nfo(film_id, body.season, body.content, body.expected_mtime)
-    except FileExistsError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-class LibrarySeasonScrapeBody(BaseModel):
-    season: int = Field(default=1, ge=0, le=200)
-
-
-@app.post("/api/library/series/{film_id}/season-scrape", status_code=202)
-def library_season_scrape(film_id: str, body: LibrarySeasonScrapeBody,
-                          _: dict = Depends(require_admin)) -> dict:
-    """按 TMDb 取一整季的分集资料，写入各集 NFO 与 season.nfo。
-
-    同步执行（一次 HTTP 请求即可取回整季，通常 1-3 秒），
-    返回已写入的集数与缺失的集号。
-    """
-    film = _library_film_or_404(film_id, reconcile=False)
-    if film.get("kind") != "series":
-        raise HTTPException(status_code=400, detail="只有剧集可以刮削分集")
-    tmdb_id = str(film.get("tmdb_id") or "").strip()
-    if not tmdb_id:
-        raise HTTPException(status_code=400, detail="这部剧还没有 TMDb ID，请先刮削剧集资料或手动填写")
-    preset_id = library_store.library_preset_for_folder(film["root_id"]) or "default"
-    preset = get_preset(preset_id) or {}
-    crawler = ((preset.get("form") or {}).get("crawler") or {})
-    nodes = [{"name": str(name)} for name in (crawler.get("scrapers") or []) if str(name).strip()]
-    try:
-        from . import native_scrape
-        outcome = native_scrape.scrape_season(tmdb_id, body.season, nodes)
-        if not outcome.get("ok"):
-            raise HTTPException(status_code=400, detail=outcome.get("error") or "取分集资料失败")
-        result = library_store.apply_season_result(film_id, body.season, outcome.get("data") or {})
-    except HTTPException:
-        raise
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"film": library_store.get_film(film_id, reconcile=False), **result}
 
 
 @app.get("/api/library/films/{film_id}/nfo")
@@ -3228,46 +3118,6 @@ def write_library_film_nfo(film_id: str, body: LibraryNfoBody, _: dict = Depends
 def scrape_library_film(film_id: str, body: LibraryScrapeBody, _: dict = Depends(require_admin)) -> dict:
     try:
         return library_store.start_scrape(film_id, body.dvdid, body.preset_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-class FilmChoiceBody(BaseModel):
-    """用户在候选面板里选定的一项。"""
-    tmdb_id: str | None = Field(default=None, max_length=32)
-    imdb_id: str | None = Field(default=None, max_length=32)
-    preset_id: str | None = Field(default=None, max_length=80)
-
-
-@app.get("/api/library/films/{film_id}/candidates")
-def library_film_candidates(film_id: str, _: dict = Depends(current_user)) -> dict:
-    """返回这部影片最近的候选列表（标题路径多结果时）。
-
-    候选来自任务记录；没有候选时返回空列表，前端据此不显示面板。
-    """
-    film = library_store.get_film(film_id, reconcile=False)
-    if not film:
-        raise HTTPException(status_code=404, detail="影片不存在")
-    task_id = str(film.get("last_task_id") or "")
-    record = None
-    if task_id:
-        from .task_store import record as task_record
-        record = task_record(task_id, logs=False)
-    candidates = list((record or {}).get("scrape_candidates") or [])
-    return {
-        "candidates": candidates,
-        "status": (record or {}).get("status") or "",
-        "query": (record or {}).get("scrape_query") or {},
-        "task_id": task_id,
-    }
-
-
-@app.post("/api/library/films/{film_id}/choose", status_code=202)
-def choose_library_film(film_id: str, body: FilmChoiceBody, _: dict = Depends(require_admin)) -> dict:
-    """用户从候选里选定一部：记下外部 ID，并按该 ID 立即重刮。"""
-    try:
-        return library_store.start_scrape_with_external(
-            film_id, tmdb_id=body.tmdb_id, imdb_id=body.imdb_id, preset_id=body.preset_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -3570,6 +3420,37 @@ def library_film_fanart(film_id: str, request: Request, _: dict = Depends(curren
         return Response(status_code=304, headers=headers)
     lowered = fanart.lower()
     media_type = "image/png" if lowered.endswith(".png") else "image/webp" if lowered.endswith(".webp") else "image/jpeg"
+    return Response(content=data, media_type=media_type, headers=headers)
+
+
+@app.get("/api/library/films/{film_id}/gallery")
+def library_film_gallery(film_id: str, _: dict = Depends(current_user)) -> dict:
+    """影片的全部本地图片：竖版海报、横版图、剧照与目录内其它图片。"""
+    _library_film_or_404(film_id, reconcile=False)
+    return {"items": library_store.film_gallery(film_id)}
+
+
+@app.get("/api/library/films/{film_id}/asset")
+def library_film_asset(film_id: str, path: str, request: Request,
+                       _: dict = Depends(current_user)) -> Response:
+    """按文件名取影片目录/剧照目录里的图片（用于详情页图片墙）。
+
+    `path` 只接受文件名，实际解析在 `film_asset_path` 里限制在影片目录内。
+    """
+    target = library_store.film_asset_path(film_id, path)
+    if target is None:
+        raise HTTPException(status_code=404, detail="图片不存在")
+    try:
+        data = target.read_bytes()
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="图片不可读") from exc
+    etag = 'W/"' + hashlib.sha256(data).hexdigest() + '"'
+    headers = {"ETag": etag, "Cache-Control": "private, max-age=300"}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    lowered = target.name.lower()
+    media_type = ("image/png" if lowered.endswith(".png")
+                  else "image/webp" if lowered.endswith(".webp") else "image/jpeg")
     return Response(content=data, media_type=media_type, headers=headers)
 
 

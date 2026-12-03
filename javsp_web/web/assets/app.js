@@ -53,33 +53,15 @@ const ADVANCED_TABS = [
   { id: 'media-types', section: 'scanner', prefixes: ['media_types'], label: '影片分类', description: '按文件名识别番号；只影响文件识别与调度分组，日常刮削无需改动。' },
 ];
 
-// 「电影 / 剧集」预设只保留真正生效的设置。
-// 标题路径不经过 JavSP 引擎：整理、裁剪、剧照、番号规则全部不生效，
-// 所以这些面板不显示，避免让人以为设置坏了。
-const MEDIA_FORM_TABS = [
-  { id: 'scanner', section: 'scanner', prefixes: ['minimum_size', 'ignore_folders', 'extensions', 'strm_ignore_minimum_size'],
-    label: '扫描器', description: '决定哪些文件会被扫描。影视只按文件名/目录名取标题，不需要番号规则。' },
-  { id: 'crawler', section: 'crawler', label: '刮削器',
-    description: '按顺序调用这些刮削器取资料；有 TMDb / IMDb ID 时优先按 ID 精确匹配。' },
-  { id: 'network', section: 'network', label: '网络', description: '代理、重试与超时。' },
-];
-
+// 本程序只做番号刮削，预设类型固定为 JAV。
 const PRESET_KINDS = [
   { key: 'jav', label: 'JAV', description: '按番号刮削；使用完整 JavSP 整理流程（番号识别、分类、封面裁剪、文件整理）。' },
-  { key: 'media', label: '电影 / 剧集', description: '按标题或 TMDb/IMDb ID 刮削；不认番号，不做整理与裁剪。' },
 ];
 
-const presetKindOf = (preset) => {
-  const declared = String(preset?.kind || '').toLowerCase();
-  if (PRESET_KINDS.some((item) => item.key === declared)) return declared;
-  // 老预设没有 kind：按刮削路径推断（title/hybrid → 影视）
-  const path = String(preset?.scrape_path || state?.presetPathCache?.[preset?.id] || '');
-  if (path === 'title' || path === 'hybrid') return 'media';
-  return 'jav';
-};
+const presetKindOf = () => 'jav';
 
-const formTabsFor = (kind) => (kind === 'media' ? MEDIA_FORM_TABS : FORM_TABS);
-const advancedTabsFor = (kind) => (kind === 'media' ? [] : ADVANCED_TABS);
+const formTabsFor = () => FORM_TABS;
+const advancedTabsFor = () => ADVANCED_TABS;
 const NAMING_RULE_VARIABLES = [
   ['num', '番号'], ['title', '标题'], ['rawtitle', '原始标题'], ['filename', '原始文件名'], ['actress', '女优'], ['score', '评分'],
   ['censor', '码状态'], ['serial', '系列'], ['director', '导演'], ['producer', '制作商'], ['publisher', '发行商'],
@@ -392,14 +374,9 @@ function renderPresetNavigation() {
   const panels = $('.preset-tab-panels');
   if (!tabs || !panels) return;
   const intro = $('.preset-editor-heading .muted');
-  const kind = state.presetKind || 'jav';
-  const formTabs = formTabsFor(kind);
-  const advancedTabsList = advancedTabsFor(kind);
-  if (intro) {
-    intro.textContent = kind === 'media'
-      ? '电影 / 剧集预设只显示真正生效的设置。'
-      : '选择下方分类进行设置。';
-  }
+  const formTabs = formTabsFor();
+  const advancedTabsList = advancedTabsFor();
+  if (intro) intro.textContent = '选择下方分类进行设置。';
   const basicTabs = formTabs.map((tab, index) => `<button class="preset-tab${index === 0 ? ' active' : ''}" type="button" data-preset-tab="${tab.id}">${tab.label}</button>`).join('');
   // 高级页签折在「高级」里，默认不展开；影视预设没有高级页签
   const advancedTabs = advancedTabsList.length
@@ -415,8 +392,7 @@ function renderPresetNavigation() {
 
 function renderConfigFields() {
   if (state.formValues?.summarizer) state.formValues.summarizer.existing_file_policy ??= 'never';
-  const kind = state.presetKind || 'jav';
-  const activeTabs = [...formTabsFor(kind), ...advancedTabsFor(kind)];
+  const activeTabs = [...formTabsFor(), ...advancedTabsFor()];
   activeTabs.forEach((tab) => {
     const container = $(`#preset-fields-${tab.id}`);
     if (!container) return;
@@ -1879,7 +1855,7 @@ function editPreset(id) {
   renderPresetKind();
   renderPresetNavigation();
   renderConfigFields();
-  setPresetTab(formTabsFor(state.presetKind)[0].id);
+  setPresetTab(formTabsFor()[0].id);
   renderPresetMode();
   $('#delete-preset').disabled = id === 'default' || !!preset.redacted;
   $('#save-preset').disabled = !!preset.redacted;
@@ -1909,45 +1885,12 @@ function newPreset() {
   renderPresetList();
 }
 
-/** 预设类型选择器：新建时可选，编辑已有预设时锁定 */
+/** 预设类型固定为 JAV：只显示一行说明，不再提供切换 */
 function renderPresetKind() {
   const host = $('#preset-kind');
   if (!host) return;
-  const locked = state.presetKindLocked;
-  host.innerHTML = PRESET_KINDS.map((kind) => {
-    const active = kind.key === state.presetKind;
-    return `<button class="preset-kind-option${active ? ' active' : ''}" type="button"
-      data-preset-kind="${kind.key}" aria-pressed="${active}"${locked ? ' disabled' : ''}>
-      <strong>${kind.label}</strong><span>${kind.description}</span></button>`;
-  }).join('') + (locked
-    ? '<p class="muted">预设类型创建后不可更改；如需另一类型，请新建一个预设。</p>'
-    : '');
-}
-
-/** 切换类型：影视预设的 form 只保留真正生效的字段 */
-function setPresetKind(kind) {
-  if (state.presetKindLocked) return;
-  if (!PRESET_KINDS.some((item) => item.key === kind)) return;
-  state.presetKind = kind;
-  if (kind === 'media') {
-    // 影视预设不需要 JavSP 的整理/裁剪/剧照设置，清掉避免误以为生效
-    const form = state.formValues || {};
-    const scanner = form.scanner || {};
-    const crawler = form.crawler || {};
-    state.formValues = {
-      scanner: {
-        ...(scanner.minimum_size !== undefined ? { minimum_size: scanner.minimum_size } : {}),
-        ...(scanner.ignore_folders !== undefined ? { ignore_folders: scanner.ignore_folders } : {}),
-        ...(scanner.extensions !== undefined ? { extensions: scanner.extensions } : {}),
-      },
-      crawler: { scrapers: Array.isArray(crawler.scrapers) ? crawler.scrapers : [] },
-      ...(form.network ? { network: form.network } : {}),
-    };
-  }
-  renderPresetKind();
-  renderPresetNavigation();
-  renderConfigFields();
-  setPresetTab(formTabsFor(kind)[0].id);
+  const kind = PRESET_KINDS[0];
+  host.innerHTML = `<div class="preset-kind-option active"><strong>${kind.label}</strong><span>${kind.description}</span></div>`;
 }
 
 async function loadPresets() {
@@ -1968,8 +1911,6 @@ function presetPayload() {
     mode,
     content: mode === 'yaml' ? $('#preset-content').value : '',
     form: mode === 'form' ? readConfigFields() : {},
-    // 预设类型：决定刮削链路与设置面板；后端会据此裁剪无关字段
-    kind: state.presetKind || undefined,
     task_concurrency: Math.max(1, Math.min(32, Number($('#preset-task-concurrency')?.value) || state.taskConcurrency || 1))
   };
 }
@@ -1984,9 +1925,6 @@ async function savePreset() {
     state.editingPreset = saved.id;
     state.formValues = cloneValue(saved.form_values || state.formValues);
     state.taskConcurrency = saved.task_concurrency || state.taskConcurrency;
-    // 保存后类型固定，不能再切换（避免把已有媒体库的刮削路径改掉）
-    if (saved.kind) state.presetKind = saved.kind;
-    state.presetKindLocked = true;
     renderPresetKind();
     renderConfigFields();
     message.textContent = '预设已保存';
@@ -2453,12 +2391,6 @@ $('#path-browser-choose')?.addEventListener('click', (event) => {
 $('#preset-mode').addEventListener('change', setPresetMode);
 // 预设页签与类型按钮都是动态重建的，用事件委托绑定，避免重建后失效
 document.addEventListener('click', (event) => {
-  const kindButton = event.target.closest('[data-preset-kind]');
-  if (kindButton) {
-    event.preventDefault();
-    setPresetKind(kindButton.dataset.presetKind);
-    return;
-  }
   const tabButton = event.target.closest('[data-preset-tab]');
   if (tabButton) {
     event.preventDefault();
